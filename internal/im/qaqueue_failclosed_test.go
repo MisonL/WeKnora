@@ -64,7 +64,7 @@ func newTestRequest(userKey string, adapter Adapter) *qaRequest {
 // counter must reject the enqueue (fail-closed), matching the dedup semantics.
 func TestRedisCheckAndIncrUserFailClosed(t *testing.T) {
 	q := newQAQueue(1, 5, 3, 0, func(*qaRequest) {}, deadRedisClient())
-	if err := q.redisCheckAndIncrUser(context.Background(), "ch1:u1:c1"); err == nil {
+	if _, err := q.redisCheckAndIncrUser(context.Background(), "ch1:u1:c1"); err == nil {
 		t.Fatal("expected fail-closed error on Redis failure, got nil")
 	}
 }
@@ -84,11 +84,11 @@ func TestEnqueueFailClosedOnRedisError(t *testing.T) {
 // With Redis configured, a global-gate failure must not let the worker proceed.
 func TestAcquireGlobalGateFailClosedOnRedisError(t *testing.T) {
 	q := newQAQueue(1, 5, 3, 5, func(*qaRequest) {}, deadRedisClient())
-	slot, err := q.acquireGlobalGate(context.Background())
+	release, ok, err := q.acquireGlobalGate(context.Background())
 	if err == nil {
-		t.Fatalf("expected fail-closed error on gate Redis failure, got slot=%v", slot)
+		t.Fatalf("expected fail-closed error on gate Redis failure, got ok=%v", ok)
 	}
-	if slot {
+	if ok || release != nil {
 		t.Fatal("gate must not report acquisition when Redis fails")
 	}
 }
@@ -97,8 +97,9 @@ func TestAcquireGlobalGateFailClosedOnRedisError(t *testing.T) {
 // mode relies on the local worker pool.
 func TestAcquireGlobalGateNoRedisPasses(t *testing.T) {
 	q := newQAQueue(1, 5, 3, 5, func(*qaRequest) {}, nil)
-	if slot, err := q.acquireGlobalGate(context.Background()); err != nil || !slot {
-		t.Fatalf("expected immediate acquisition without Redis, got slot=%v err=%v", slot, err)
+	release, ok, err := q.acquireGlobalGate(context.Background())
+	if err != nil || !ok || release == nil {
+		t.Fatalf("expected immediate acquisition without Redis, got ok=%v err=%v", ok, err)
 	}
 }
 

@@ -59,6 +59,7 @@ type chunkIndexWindowTenantRepo struct {
 	adjusted int64
 }
 
+
 func (r *chunkIndexWindowTenantRepo) AdjustStorageUsed(_ context.Context, _ uint64, delta int64) error {
 	r.adjusted += delta
 	return nil
@@ -70,7 +71,7 @@ func chunkIndexWindowFixture(ctx context.Context, count int) (
 ) {
 	knowledge := &types.Knowledge{
 		ID: "knowledge-1", TenantID: 1, KnowledgeBaseID: "kb-1",
-		Title: "title", ParseStatus: types.ParseStatusProcessing,
+		Title: "title", ParseStatus: types.ParseStatusProcessing, StorageSize: 0,
 	}
 	engine := &chunkIndexWindowEngine{}
 	tenant := &types.Tenant{
@@ -132,7 +133,9 @@ func TestProcessChunksBoundsIndexInputs(t *testing.T) {
 				})
 			}
 			require.ElementsMatch(t, want, engine.indexed)
-			require.Equal(t, wantStorage, knowledge.StorageSize)
+			// The row's StorageSize is a ledger that only the dedicated column
+			// write moves; the save path leaves it to SetKnowledgeStorageSize.
+			require.Equal(t, []storageSizeWrite{{id: knowledge.ID, size: wantStorage}}, svc.repo.(*parentChildKnowledgeRepo).storageSizes)
 			require.Equal(t, wantStorage, tenantRepo.adjusted)
 			require.Equal(t, wantStorage+13, tenantRepo.tenant.StorageUsed)
 			require.Equal(t, "enabled", knowledge.EnableStatus)

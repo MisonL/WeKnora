@@ -30,21 +30,23 @@ type trackedCloser struct {
 
 func (c *trackedCloser) Close() error { *c.closed = true; return nil }
 
-// readFAQEntriesPayload is the worker-side read of an import file. It is the
+// loadFAQImportEntries is the worker-side read of an import file. It is the
 // one place a payload enters memory without the HTTP handler's byte budget, so
 // it has to apply the same cap: a task queued before the budget existed, or a
 // retry of one, would otherwise read an arbitrarily large object whole.
-func TestReadFAQEntriesPayloadStopsAtTheByteBudget(t *testing.T) {
+func TestLoadFAQImportEntriesStopsAtTheByteBudget(t *testing.T) {
 	t.Setenv(secutils.EnvFAQImportMaxJSONBytes, "1024")
 
-	under := &stubFileService{body: bytes.Repeat([]byte("a"), 1024)}
-	data, err := readFAQEntriesPayload(context.Background(), under, "kb/f.json")
+	under := &stubFileService{body: []byte(`[{"standard_question":"q","answers":["a"]}]`)}
+	svc := &knowledgeService{fileSvc: under}
+	entries, err := svc.loadFAQImportEntries(context.Background(), "kb/f.json")
 	require.NoError(t, err)
-	require.Len(t, data, 1024)
+	require.Len(t, entries, 1)
 	require.True(t, under.closed, "the object has to be closed on the success path")
 
 	over := &stubFileService{body: bytes.Repeat([]byte("a"), 4096)}
-	_, err = readFAQEntriesPayload(context.Background(), over, "kb/f.json")
+	svc = &knowledgeService{fileSvc: over}
+	_, err = svc.loadFAQImportEntries(context.Background(), "kb/f.json")
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "budget")
 	require.True(t, over.closed, "the object has to be closed when the read is refused")

@@ -67,8 +67,8 @@ func TestFinalizeIndexedKnowledgeState(t *testing.T) {
 			if knowledge.EnableStatus != "enabled" {
 				t.Fatalf("EnableStatus = %q, want enabled", knowledge.EnableStatus)
 			}
-			if knowledge.StorageSize != 4096 {
-				t.Fatalf("StorageSize = %d, want 4096", knowledge.StorageSize)
+			if knowledge.StorageSize != 0 {
+				t.Fatalf("StorageSize = %d, want 0: the ledger is written by a dedicated column write, never by this helper", knowledge.StorageSize)
 			}
 			if knowledge.ProcessedAt == nil || !knowledge.ProcessedAt.Equal(now) {
 				t.Fatalf("ProcessedAt = %v, want %v", knowledge.ProcessedAt, now)

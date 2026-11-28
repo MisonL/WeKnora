@@ -305,6 +305,7 @@ func (s *knowledgeTagService) DeleteTag(ctx context.Context, id string, force bo
 			KnowledgeIDs:        knowledgeIDs,
 			Initiator:           types.TaskInitiatorFromContext(ctx),
 			SettleRefundOnRetry: true,
+			Language:            types.LanguageFromContextOrDefault(ctx),
 		}
 		langfuse.InjectTracing(ctx, &payload)
 		payloadBytes, err := json.Marshal(payload)

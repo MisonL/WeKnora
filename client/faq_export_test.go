@@ -2,57 +2,86 @@ package client
 
 import (
 	"context"
-	"fmt"
+	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
-// The server already exports FAQ entries as a JSON array in the import payload
-// shape, which is what a caller needs to snapshot a knowledge base and feed it
-// back to an import. The SDK only asked for the CSV, so a Go caller had to
-// parse a spreadsheet to get something it could re-submit.
-func TestExportFAQEntriesJSONAsksForTheJSONFormat(t *testing.T) {
-	const body = `[{"standard_question":"q","answers":["a"],"tag_name":"t"}]`
-	var gotPath, gotFormat string
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		gotPath = r.URL.Path
-		gotFormat = r.URL.Query().Get("format")
-		w.Header().Set("Content-Type", "application/json; charset=utf-8")
-		_, _ = w.Write([]byte(body))
-	}))
-	defer srv.Close()
-
-	data, err := NewClient(srv.URL).ExportFAQEntriesJSON(context.Background(), "kb-1")
-	if err != nil {
-		t.Fatalf("export: %v", err)
-	}
-	if want := fmt.Sprintf("/api/v1/knowledge-bases/%s/faq/entries/export", "kb-1"); gotPath != want {
-		t.Fatalf("path = %q, want %q", gotPath, want)
-	}
-	if gotFormat != "json" {
-		t.Fatalf("format = %q, want json", gotFormat)
-	}
-	if string(data) != body {
-		t.Fatalf("body = %q, want the server's bytes unchanged", string(data))
+func TestFAQExportFormats(t *testing.T) {
+	for _, format := range []string{"csv", "json"} {
+		t.Run(format, func(t *testing.T) {
+			payload := "\xef\xbb\xbfquestion,answer\r\nhello,world\r\n"
+			if format == "json" {
+				payload = `[{"standard_question":"你好##世界","answers":["first##second","line\nbreak"]}]`
+			}
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodGet || r.URL.Path != "/api/v1/knowledge-bases/kb-1/faq/entries/export" {
+					t.Errorf("unexpected request: %s %s", r.Method, r.URL)
+				}
+				wantQuery := ""
+				if format == "json" {
+					wantQuery = "format=json"
+				}
+				if r.URL.RawQuery != wantQuery {
+					t.Errorf("query = %q, want %q", r.URL.RawQuery, wantQuery)
+				}
+				_, _ = io.WriteString(w, payload)
+			}))
+			defer srv.Close()
+			c := NewClient(srv.URL)
+			export := c.ExportFAQEntries
+			if format == "json" {
+				export = c.ExportFAQEntriesJSON
+			}
+			data, err := export(context.Background(), "kb-1")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(data) != payload {
+				t.Fatalf("export = %q, want %q", data, payload)
+			}
+		})
 	}
 }
 
-// The CSV method must keep asking for the default format: changing it would
-// hand CSV consumers a JSON document.
-func TestExportFAQEntriesStaysCSV(t *testing.T) {
-	var gotFormat string
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		gotFormat = r.URL.Query().Get("format")
-		w.Header().Set("Content-Type", "text/csv; charset=utf-8")
-		_, _ = w.Write([]byte("分类,问题\n"))
+func TestFAQExportJSONHTTPError(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = io.WriteString(w, `{"error":"denied"}`)
 	}))
 	defer srv.Close()
-
-	if _, err := NewClient(srv.URL).ExportFAQEntries(context.Background(), "kb-1"); err != nil {
-		t.Fatalf("export: %v", err)
+	c := NewClient(srv.URL)
+	for _, export := range []func(context.Context, string) ([]byte, error){c.ExportFAQEntries, c.ExportFAQEntriesJSON} {
+		data, err := export(context.Background(), "kb-1")
+		var apiErr *APIError
+		if data != nil || !errors.As(err, &apiErr) || apiErr.StatusCode != http.StatusForbidden {
+			t.Fatalf("data = %q, error = %v", data, err)
+		}
 	}
-	if gotFormat != "" {
-		t.Fatalf("format = %q, want the flag left unset", gotFormat)
+}
+
+type faqExportTransport struct{ body io.ReadCloser }
+
+func (tr faqExportTransport) RoundTrip(*http.Request) (*http.Response, error) {
+	return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: tr.body}, nil
+}
+
+type faqExportBrokenBody struct{ closed bool }
+
+func (*faqExportBrokenBody) Read([]byte) (int, error) { return 0, io.ErrUnexpectedEOF }
+func (b *faqExportBrokenBody) Close() error           { b.closed = true; return nil }
+
+func TestFAQExportJSONReadErrorClosesBody(t *testing.T) {
+	body := &faqExportBrokenBody{}
+	c := NewClient("http://example.test", WithTransport(faqExportTransport{body: body}))
+	_, err := c.ExportFAQEntriesJSON(context.Background(), "kb-1")
+	if !errors.Is(err, io.ErrUnexpectedEOF) || !strings.Contains(err.Error(), "failed to read export response") {
+		t.Fatalf("error = %v", err)
+	}
+	if !body.closed {
+		t.Fatal("response body was not closed")
 	}
 }

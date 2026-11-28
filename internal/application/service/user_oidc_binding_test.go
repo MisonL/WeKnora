@@ -108,7 +108,7 @@ func (r *oidcBindingRepo) UpdateUserSystemAdmin(context.Context, string, bool) e
 
 func (r *oidcBindingRepo) DeleteUser(context.Context, string) error { return nil }
 
-func (r *oidcBindingRepo) ListUsers(context.Context, int, int) ([]*types.User, error) {
+func (r *oidcBindingRepo) ListUsers(context.Context, string, int, int) ([]*types.User, error) {
 	return nil, nil
 }
 

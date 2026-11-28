@@ -627,7 +627,7 @@ func TestDownloadFailureOnTheLastRetryClosesTheRecord(t *testing.T) {
 	progress, getErr := f.svc.GetFAQImportProgress(f.ctx, payload.TaskID)
 	require.NoError(t, getErr)
 	require.Equal(t, types.FAQImportStatusFailed, progress.Status)
-	require.Contains(t, progress.Message, "下载", "the record says why the task stopped")
+	require.Contains(t, progress.Message, "读取导入数据失败", "the record says why the task stopped")
 	require.Contains(t, progress.Error, "object store unavailable")
 }
 

@@ -167,18 +167,20 @@ func deleteExtractedImages(
 			logger.Infof(ctx, "Keeping extracted image %s: another owner may still reference it", url)
 			continue
 		}
-		var err error
-		if tenantID != 0 {
-			if scoped, ok := fileSvc.(interfaces.TenantScopedFileService); ok {
-				err = scoped.DeleteFileForTenant(ctx, tenantID, url)
+		if fileSvc != nil {
+			var err error
+			if tenantID != 0 {
+				if scoped, ok := fileSvc.(interfaces.TenantScopedFileService); ok {
+					err = scoped.DeleteFileForTenant(ctx, tenantID, url)
+				} else {
+					err = fileSvc.DeleteFile(ctx, url)
+				}
 			} else {
 				err = fileSvc.DeleteFile(ctx, url)
 			}
-		} else {
-			err = fileSvc.DeleteFile(ctx, url)
-		}
-		if err != nil {
-			logger.Errorf(ctx, "Failed to delete extracted image %s: %v", url, err)
+			if err != nil {
+				logger.Errorf(ctx, "Failed to delete extracted image %s: %v", url, err)
+			}
 		}
 	}
 }
@@ -828,6 +830,9 @@ func (s *knowledgeService) ProcessKnowledgeListDelete(ctx context.Context, t *as
 		return err
 	}
 	ctx = payload.Initiator.Apply(ctx)
+	if payload.Language != "" {
+		ctx = context.WithValue(ctx, types.LanguageContextKey, payload.Language)
+	}
 	taskID, _ := asynq.GetTaskID(ctx)
 	ctx = withKBActivityTask(ctx, taskID, kbActivityTrigger(ctx))
 

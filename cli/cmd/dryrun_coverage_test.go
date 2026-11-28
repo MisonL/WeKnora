@@ -27,9 +27,10 @@ var dryRunExpectation = map[string]bool{
 	"doc create": true, "doc upload": true, "doc fetch": true, "doc delete": true,
 	"faq import": true, // writes entries; --dry-run validates without writing
 
-	"doc reparse":  true, // re-triggers server-side parsing (a state change)
-	"doc update":   true, // edits title/description server-side
-	"chunk delete": true, "message delete": true,
+	"doc cancel-parse": true,
+	"doc reparse":      true, // re-triggers server-side parsing (a state change)
+	"doc update":       true, // edits title/description server-side
+	"chunk delete":     true, "message delete": true,
 	"session delete": true, "session stop": true, "session tool-approval resolve": true,
 	"agent create": true, "agent update": true, "agent delete": true,
 	"profile add": true, "profile use": true, "profile remove": true,
@@ -78,9 +79,14 @@ var dryRunExpectation = map[string]bool{
 func TestIdAddressedCommandsTolerateKB(t *testing.T) {
 	root := NewRootCmd(cmdutil.New())
 	for _, path := range [][]string{
-		{"doc", "view"}, {"doc", "wait"}, {"doc", "download"},
-		{"doc", "reparse"}, {"doc", "update"},
-		{"chunk", "list"}, {"chunk", "view"}, {"chunk", "delete"},
+		{"doc", "view"},
+		{"doc", "wait"},
+		{"doc", "download"},
+		{"doc", "reparse"},
+		{"doc", "update"},
+		{"chunk", "list"},
+		{"chunk", "view"},
+		{"chunk", "delete"},
 	} {
 		c, _, err := root.Find(path)
 		if err != nil {

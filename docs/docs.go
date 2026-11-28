@@ -22367,7 +22367,7 @@ const docTemplate = `{
         },
         "/system/admin/users": {
             "get": {
-                "description": "Retrieve a paginated list of every user across tenants (SystemAdmin only).\nSupports ` + "`" + `offset` + "`" + ` (default 0) and ` + "`" + `limit` + "`" + ` (default 50, max 200).\nPassword/hashes are never serialised — only the redacted UserInfo shape.",
+                "description": "Retrieve a paginated list of every user across tenants (SystemAdmin only).\nSupports ` + "`" + `offset` + "`" + ` (default 0), ` + "`" + `limit` + "`" + ` (default 50, max 200), and optional ` + "`" + `q` + "`" + `.\n` + "`" + `q` + "`" + ` performs case-insensitive substring matching against username or email.\nPassword/hashes are never serialised — only the redacted UserInfo shape.",
                 "produces": [
                     "application/json"
                 ],
@@ -22376,6 +22376,13 @@ const docTemplate = `{
                 ],
                 "summary": "查询平台用户（List platform users）",
                 "parameters": [
+                    {
+                        "type": "string",
+                        "x-agent": true,
+                        "description": "Filter by username or email",
+                        "name": "q",
+                        "in": "query"
+                    },
                     {
                         "minimum": 0,
                         "type": "integer",
@@ -22420,7 +22427,7 @@ const docTemplate = `{
                     "root": "users",
                     "system_admin": true
                 },
-                "x-agent-hint": "Lists platform users across workspaces, including account enabled state and system administrator flag. Follow has_more using offset + limit. tenant_id is the home workspace, not a list of memberships. No search or role filter is supported: paginate before drawing conclusions."
+                "x-agent-hint": "Lists platform users across workspaces, including account enabled state and system administrator flag. q filters username or email (not role); follow has_more using offset + limit. tenant_id is the home workspace, not a list of memberships."
             }
         },
         "/system/admin/users/create": {
@@ -29159,6 +29166,97 @@ const docTemplate = `{
                 }
             }
         },
+        "github_com_Tencent_WeKnora_internal_types.ChunkingConfigOverride": {
+            "type": "object",
+            "properties": {
+                "child_chunk_size": {
+                    "description": "ChildChunkSize is the size of child chunks used for embedding (default: 384).\nOnly used when EnableParentChild is true.",
+                    "type": "integer",
+                    "maximum": 10000,
+                    "minimum": 1,
+                    "x-agent": true
+                },
+                "chunk_overlap": {
+                    "description": "Chunk overlap in characters.",
+                    "type": "integer",
+                    "maximum": 5000,
+                    "minimum": 0,
+                    "x-agent": true
+                },
+                "chunk_size": {
+                    "description": "Chunk size in characters. Empty on create uses the server default.",
+                    "type": "integer",
+                    "maximum": 10000,
+                    "minimum": 100,
+                    "x-agent": true
+                },
+                "enable_parent_child": {
+                    "description": "EnableParentChild splits into large parent chunks and small child chunks.\nSearch matches a child and returns its parent.",
+                    "type": "boolean",
+                    "x-agent": true
+                },
+                "languages": {
+                    "description": "Languages hints the splitter, for example de or zh. Empty detects the language from the document.",
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    },
+                    "x-agent": true,
+                    "x-agent-maximum": "20"
+                },
+                "parent_chunk_size": {
+                    "description": "ParentChunkSize is the size of parent chunks (default: 4096).\nOnly used when EnableParentChild is true.",
+                    "type": "integer",
+                    "maximum": 20000,
+                    "minimum": 1,
+                    "x-agent": true
+                },
+                "parser_engine_rules": {
+                    "description": "ParserEngineRules configures which parser engine to use for each file type.\nWhen empty, DefaultParserEngine is used (builtin/simple routing, except\ntypes that only a specific engine can parse: ppt/pptx fall back to\nmarkitdown). A linked anydoc binding is preferred for every type it\nconverts.",
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_types.ParserEngineRule"
+                    },
+                    "x-agent": true,
+                    "x-agent-response": true
+                },
+                "separators": {
+                    "description": "Separators, in the order they are tried.",
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    },
+                    "x-agent": true,
+                    "x-agent-maximum": "20"
+                },
+                "strategy": {
+                    "description": "Strategy selects how documents are split: auto, heading, heuristic,\nrecursive or legacy. Empty keeps the server default.",
+                    "type": "string",
+                    "enum": [
+                        "auto",
+                        "heading",
+                        "heuristic",
+                        "recursive",
+                        "legacy"
+                    ],
+                    "x-agent": true
+                },
+                "table_metadata_instructions": {
+                    "description": "TableMetadataInstructions is extra guidance for CSV and Excel summaries. The output format stays fixed.",
+                    "type": "string",
+                    "x-agent": true,
+                    "x-agent-detail": true,
+                    "x-agent-max-bytes": "4000"
+                },
+                "token_limit": {
+                    "description": "TokenLimit inherits the knowledge base budget when nil and disables it when zero.",
+                    "type": "integer",
+                    "maximum": 100000,
+                    "minimum": 0,
+                    "x-agent": true
+                }
+            }
+        },
         "github_com_Tencent_WeKnora_internal_types.ConnectionConfig": {
             "type": "object",
             "properties": {
@@ -32531,7 +32629,7 @@ const docTemplate = `{
                     "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_types.ASRConfig"
                 },
                 "chunking_config": {
-                    "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_types.ChunkingConfig"
+                    "$ref": "#/definitions/github_com_Tencent_WeKnora_internal_types.ChunkingConfigOverride"
                 },
                 "enable_multimodel": {
                     "type": "boolean"
@@ -35254,7 +35352,8 @@ const docTemplate = `{
                 "model_unavailable",
                 "no_model",
                 "disabled",
-                "no_candidates"
+                "no_candidates",
+                "no_query"
             ],
             "x-enum-varnames": [
                 "RerankOutcomeOK",
@@ -35265,7 +35364,8 @@ const docTemplate = `{
                 "RerankOutcomeModelUnavailable",
                 "RerankOutcomeNoModel",
                 "RerankOutcomeDisabled",
-                "RerankOutcomeNoCandidates"
+                "RerankOutcomeNoCandidates",
+                "RerankOutcomeNoQuery"
             ]
         },
         "github_com_Tencent_WeKnora_internal_types.Resource": {
@@ -35875,6 +35975,13 @@ const docTemplate = `{
                 "end_at": {
                     "description": "End at",
                     "type": "integer"
+                },
+                "evidence_handles": {
+                    "description": "EvidenceHandles records storage references that citation sources of this\nresult expose to the model even though merge scoping kept them out of\nContent and ImageInfo. The message-scoped file proxy reads them as\nretrieval evidence (#5069); prompts and UI do not consume them.",
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
                 },
                 "id": {
                     "description": "ID",

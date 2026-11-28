@@ -50,6 +50,9 @@ type qaRequest struct {
 	// userKey is "channelID:userID:chatID", used for per-user limits and /stop.
 	userKey    string
 	enqueuedAt time.Time
+	// releaseUser owns this request's confirmed Redis reservation, or is a
+	// no-op when reservation was bypassed. Assigned by Enqueue.
+	releaseUser func()
 }
 
 // QueueMetrics exposes observable queue state.
@@ -137,23 +140,23 @@ func (q *qaQueue) Stop() {
 // or an error if the queue is full or per-user limit is reached.
 func (q *qaQueue) Enqueue(req *qaRequest) (position int, err error) {
 	// Check global per-user limit via Redis before acquiring local lock.
-	if q.redis != nil {
-		if err := q.redisCheckAndIncrUser(context.Background(), req.userKey); err != nil {
-			q.totalRejected.Add(1)
-			return 0, err
-		}
+	releaseUser, err := q.redisCheckAndIncrUser(context.Background(), req.userKey)
+	if err != nil {
+		q.totalRejected.Add(1)
+		return 0, err
 	}
+	req.releaseUser = releaseUser
 
 	q.mu.Lock()
 	defer q.mu.Unlock()
 
 	if q.closed {
-		q.redisDecrUser(context.Background(), req.userKey)
+		req.releaseUser()
 		return 0, fmt.Errorf("queue is closed")
 	}
 
 	if len(q.queue) >= q.maxSize {
-		q.redisDecrUser(context.Background(), req.userKey)
+		req.releaseUser()
 		q.totalRejected.Add(1)
 		return 0, fmt.Errorf("queue full (%d/%d)", len(q.queue), q.maxSize)
 	}
@@ -194,7 +197,7 @@ func (q *qaQueue) Remove(userKey string) bool {
 					delete(q.perUser, userKey)
 				}
 			}
-			q.redisDecrUser(context.Background(), userKey)
+			req.releaseUser()
 			return true
 		}
 	}
@@ -233,7 +236,8 @@ func (q *qaQueue) runWorker(id int) {
 // in one deferred block that runs on both the normal and the panic path, so
 // neither counter can leak when a panic unwinds mid-request.
 func (q *qaQueue) processRequest(id int, req *qaRequest) {
-	var gateAcquired, working bool
+	var gateRelease func()
+	var working bool
 	defer func() {
 		r := recover()
 		if r != nil {
@@ -243,10 +247,10 @@ func (q *qaQueue) processRequest(id int, req *qaRequest) {
 		if working {
 			q.activeWorkers.Add(-1)
 		}
-		if gateAcquired {
-			q.releaseGlobalGate()
+		if gateRelease != nil {
+			gateRelease()
 		}
-		q.redisDecrUser(context.Background(), req.userKey)
+		req.releaseUser()
 		if r != nil {
 			// Reply with the fixed fallback text; panic internals must never
 			// reach the user. safeSendReply keeps the barrier itself crash-proof.
@@ -276,7 +280,7 @@ func (q *qaQueue) processRequest(id int, req *qaRequest) {
 		id, req.msg.UserID, waitDuration, q.Metrics().Depth)
 
 	// Acquire global concurrency slot (blocks until a slot opens or request is cancelled).
-	slot, gateErr := q.acquireGlobalGate(req.ctx)
+	releaseGate, slot, gateErr := q.acquireGlobalGate(req.ctx)
 	if gateErr != nil {
 		// Fail-closed: Redis is configured, so proceeding would silently exceed
 		// the global concurrency limit — same semantics as the dedup check in
@@ -292,7 +296,7 @@ func (q *qaQueue) processRequest(id int, req *qaRequest) {
 		logger.Warnf(req.ctx, "[IM] Global gate wait cancelled: worker=%d user=%s", id, req.msg.UserID)
 		return
 	}
-	gateAcquired = true
+	gateRelease = releaseGate
 
 	q.activeWorkers.Add(1)
 	working = true
@@ -360,14 +364,20 @@ return 0
 `)
 
 // acquireGlobalGate blocks until a global concurrency slot is available.
-// Returns (true, nil) if the slot was acquired, (false, nil) if ctx was
-// cancelled while waiting, and (false, err) when Redis fails — fail-closed,
-// because with Redis configured a gate error means the global concurrency
-// limit can no longer be enforced (matching the dedup fail-closed semantics).
-// When globalMaxWorkers is 0 or Redis is nil, it returns (true, nil) immediately.
-func (q *qaQueue) acquireGlobalGate(ctx context.Context) (bool, error) {
+// The returned release function decrements only a confirmed acquisition: the
+// no-limit path and a canceled request return a no-op (or nil), so a deferred
+// release can never decrement another request's slot.
+//
+// A Redis error is fail-closed: with Redis configured, proceeding would
+// silently exceed the global limit (matching the dedup fail-closed semantics
+// in service.isDuplicate), so the caller drops the request instead.
+// When globalMaxWorkers is 0 or Redis is nil, it returns a no-op release.
+func (q *qaQueue) acquireGlobalGate(ctx context.Context) (release func(), ok bool, err error) {
+	if ctx.Err() != nil {
+		return nil, false, nil
+	}
 	if q.globalMaxWorkers <= 0 || q.redis == nil {
-		return true, nil
+		return func() {}, true, nil
 	}
 
 	for {
@@ -376,17 +386,20 @@ func (q *qaQueue) acquireGlobalGate(ctx context.Context) (bool, error) {
 			q.globalMaxWorkers, globalGateTTL.Milliseconds(),
 		).Int64()
 		if err != nil {
+			if ctx.Err() != nil {
+				return nil, false, nil
+			}
 			// Redis error — refuse to proceed without the limit.
-			return false, err
+			return nil, false, err
 		}
 		if result == 1 {
-			return true, nil
+			return q.releaseGlobalGate, true, nil
 		}
 
 		// Global limit reached — wait and retry.
 		select {
 		case <-ctx.Done():
-			return false, nil
+			return nil, false, nil
 		case <-time.After(globalGateRetryInterval):
 		}
 	}
@@ -402,12 +415,12 @@ func (q *qaQueue) releaseGlobalGate() {
 
 // ── Redis global per-user counting ──────────────────────────────────────────
 
-// redisCheckAndIncrUser atomically increments the global per-user counter and
-// returns an error if the limit is exceeded. On success the caller MUST later
-// call redisDecrUser to release the slot.
-func (q *qaQueue) redisCheckAndIncrUser(ctx context.Context, userKey string) error {
+// redisCheckAndIncrUser reserves a global per-user slot. Its release callback
+// decrements only a confirmed reservation. Redis failures preserve fail-open
+// admission but must not release another request's slot later.
+func (q *qaQueue) redisCheckAndIncrUser(ctx context.Context, userKey string) (release func(), err error) {
 	if q.redis == nil {
-		return nil
+		return func() {}, nil
 	}
 	key := RedisKeyQueueUser + userKey
 	count, err := q.redis.Incr(ctx, key).Result()
@@ -415,14 +428,14 @@ func (q *qaQueue) redisCheckAndIncrUser(ctx context.Context, userKey string) err
 		// Fail-closed: Redis is configured, so a failure here means the global
 		// per-user limit cannot be enforced. Consistent with the Redis dedup
 		// fail-closed semantics — the user can simply resend the message.
-		return fmt.Errorf("queue temporarily unavailable, please retry later: %w", err)
+		return nil, fmt.Errorf("queue temporarily unavailable, please retry later: %w", err)
 	}
 	q.redis.Expire(ctx, key, redisQueueUserTTL)
 	if count > int64(q.maxPerUser) {
 		q.redis.Decr(ctx, key)
-		return fmt.Errorf("global per-user queue limit reached (%d/%d)", count, q.maxPerUser)
+		return nil, fmt.Errorf("global per-user queue limit reached (%d/%d)", count, q.maxPerUser)
 	}
-	return nil
+	return func() { q.redisDecrUser(context.Background(), userKey) }, nil
 }
 
 // redisDecrUser releases one slot in the global per-user counter.

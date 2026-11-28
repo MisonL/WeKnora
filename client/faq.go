@@ -381,6 +381,9 @@ func (c *Client) exportFAQEntries(ctx context.Context, knowledgeBaseID, format s
 		return nil, err
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, newAPIError(resp.StatusCode, readErrorBody(resp.Body))
+	}
 
 	// The body of a refused export is the server's JSON error, not entries. A
 	// caller that saved it would later import the error as CSV/JSON content.
@@ -420,16 +423,6 @@ type FAQFailedEntry struct {
 	RemovedNegativeQuestions []string `json:"removed_negative_questions,omitempty"`
 }
 
-// FAQMergeDetail summarises an append-mode entry that merged into an existing
-// chunk instead of creating a new one.
-type FAQMergeDetail struct {
-	Index            int    `json:"index"`
-	StandardQuestion string `json:"standard_question"`
-	AnswerChanged    bool   `json:"answer_changed"`
-	NewSimilarCount  int    `json:"new_similar_count"`
-	NewNegativeCount int    `json:"new_negative_count"`
-}
-
 // FAQSuccessEntry represents a successfully imported FAQ entry.
 type FAQSuccessEntry struct {
 	Index            int    `json:"index"`              // Entry index in the batch (0-based)
@@ -437,6 +430,17 @@ type FAQSuccessEntry struct {
 	TagID            int64  `json:"tag_id,omitempty"`   // Tag ID (seq_id)
 	TagName          string `json:"tag_name,omitempty"` // Tag name
 	StandardQuestion string `json:"standard_question"`  // Standard question
+}
+
+// FAQMergeDetail summarises an append-mode entry that merged into an existing
+// chunk instead of creating a new one. It mirrors internal/types.FAQMergeDetail
+// on the server.
+type FAQMergeDetail struct {
+	Index            int    `json:"index"`              // Entry index in the batch (0-based)
+	StandardQuestion string `json:"standard_question"`  // Standard question
+	AnswerChanged    bool   `json:"answer_changed"`     // Whether the answer changed
+	NewSimilarCount  int    `json:"new_similar_count"`  // Newly added similar questions
+	NewNegativeCount int    `json:"new_negative_count"` // Newly added negative questions
 }
 
 // FAQImportProgress represents the progress of an async FAQ import task.
@@ -456,39 +460,41 @@ type FAQSuccessEntry struct {
 // JSON. Absence means zero here, never "this server is too old to have the
 // field".
 type FAQImportProgress struct {
-	TaskID             string            `json:"task_id"`
-	KBID               string            `json:"kb_id"`
-	KnowledgeID        string            `json:"knowledge_id"`
-	Status             string            `json:"status"`
-	Progress           int               `json:"progress"`
-	Total              int               `json:"total"`
-	Processed          int               `json:"processed"`
-	SuccessCount       int               `json:"success_count"`
-	FailedCount        int               `json:"failed_count"`
-	PartialFailedCount int               `json:"partial_failed_count,omitempty"` // Imported, but with conflicting similar/negative questions removed
-	SkippedCount       int               `json:"skipped_count,omitempty"`
-	FailedEntries      []FAQFailedEntry  `json:"failed_entries,omitempty"`
-	SuccessEntries     []FAQSuccessEntry `json:"success_entries,omitempty"`    // Successfully imported entries (when count is small)
-	FailedEntriesURL   string            `json:"failed_entries_url,omitempty"` // Object-storage path of the failed-entries CSV; download via the authenticated /files proxy
-	// ValidEntryIndices is the set of entries that passed validation. A retry
-	// reuses it instead of validating again, which is why it is part of the
-	// record rather than an implementation detail.
+	TaskID       string `json:"task_id"`
+	KBID         string `json:"kb_id"`
+	KnowledgeID  string `json:"knowledge_id"`
+	Status       string `json:"status"`
+	Progress     int    `json:"progress"`
+	Total        int    `json:"total"`
+	Processed    int    `json:"processed"`
+	SuccessCount int    `json:"success_count"`
+	FailedCount  int    `json:"failed_count"`
+	// Entries partially failed (similar questions / negative questions removed, entry itself still imported)
+	PartialFailedCount int              `json:"partial_failed_count,omitempty"`
+	SkippedCount       int              `json:"skipped_count,omitempty"`
+	FailedEntries      []FAQFailedEntry `json:"failed_entries,omitempty"`
+	// Successfully imported entries (when count is small)
+	SuccessEntries []FAQSuccessEntry `json:"success_entries,omitempty"`
+	// Indices of entries that passed validation (used to verify counts in dry-run and to skip validation on retry)
 	ValidEntryIndices []int `json:"valid_entry_indices,omitempty"`
-	// MergeEntryIndices is the subset of ValidEntryIndices that merge into an
-	// existing chunk in append mode. Internal: read it only to explain a retry.
+	// Indices of entries to merge on retry (internal use)
 	MergeEntryIndices []int `json:"merge_entry_indices,omitempty"`
-	// NextEntryIndex is the retry cursor into the validated entries. It is not
-	// Processed: skip and merge bookkeeping pollutes Processed, so it cannot be
-	// used as a slice offset.
-	NextEntryIndex int              `json:"next_entry_index,omitempty"`
-	MergedCount    int              `json:"merged_count,omitempty"`
-	AddedCount     int              `json:"added_count,omitempty"`
-	MergeDetails   []FAQMergeDetail `json:"merge_details,omitempty"`
-	Message        string           `json:"message"`
-	Error          string           `json:"error,omitempty"`
-	CreatedAt      int64            `json:"created_at"`
-	UpdatedAt      int64            `json:"updated_at"`
-	DryRun         bool             `json:"dry_run,omitempty"` // Whether this is a dry run validation
+	// Entries merged into existing entries
+	MergedCount int `json:"merged_count,omitempty"`
+	// Newly added entries
+	AddedCount int `json:"added_count,omitempty"`
+	// Merge details per entry
+	MergeDetails []FAQMergeDetail `json:"merge_details,omitempty"`
+	// Retry cursor reported in live progress responses (observed in the
+	// reporter's response in #5691; not present in the server type on main)
+	NextEntryIndex int `json:"next_entry_index,omitempty"`
+	// CSV download URL when too many failures
+	FailedEntriesURL string `json:"failed_entries_url,omitempty"`
+	Message          string `json:"message"`
+	Error            string `json:"error,omitempty"`
+	CreatedAt        int64  `json:"created_at"`
+	UpdatedAt        int64  `json:"updated_at"`
+	DryRun           bool   `json:"dry_run,omitempty"` // Whether this is a dry run validation
 
 	// Result fields (populated when Status == "completed")
 	ImportMode     string    `json:"import_mode,omitempty"`

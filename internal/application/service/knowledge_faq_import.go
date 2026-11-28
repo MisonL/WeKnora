@@ -2963,32 +2963,6 @@ func faqEntryIndicesInRange(indices []int, entries int) bool {
 	return true
 }
 
-// readFAQEntriesPayload reads an import file from object storage under the
-// same byte budget the HTTP handler applies to inline payloads.
-//
-// This is the one path a payload enters memory without that budget: tasks
-// queued before the budget existed, and retries of them, carry an object URL
-// instead of inline entries. Reading them whole would restore the unbounded
-// allocation the budget removed, so an oversized object is refused rather
-// than retried -- it will be oversized on every attempt.
-func readFAQEntriesPayload(ctx context.Context, files interfaces.FileService, path string) ([]byte, error) {
-	reader, err := files.GetFile(ctx, path)
-	if err != nil {
-		return nil, fmt.Errorf("failed to download entries: %w", err)
-	}
-	defer reader.Close()
-
-	budget := secutils.GetFAQImportMaxJSONBytes()
-	data, err := io.ReadAll(io.LimitReader(reader, budget+1))
-	if err != nil {
-		return nil, fmt.Errorf("failed to read entries data: %w", err)
-	}
-	if int64(len(data)) > budget {
-		return nil, fmt.Errorf("%w: FAQ entries file exceeds the %d byte budget", asynq.SkipRetry, budget)
-	}
-	return data, nil
-}
-
 // faqIndexOperationalState 是索引记录里随条目一起落库的运营字段快照。
 // 启用状态、推荐标记和标签不参与内容哈希，但会写进向量库的元数据，
 // 因此只改这些字段时索引也必须重建。
@@ -3703,7 +3677,7 @@ func (s *knowledgeService) ProcessFAQImport(ctx context.Context, t *asynq.Task) 
 	// 如果 entries 存储在对象存储中，先下载
 	if payload.EntriesURL != "" && len(payload.Entries) == 0 {
 		logger.Infof(ctx, "Downloading FAQ entries from object storage: %s", payload.EntriesURL)
-		entriesData, err := readFAQEntriesPayload(ctx, s.fileSvc, payload.EntriesURL)
+		entries, err := s.loadFAQImportEntries(ctx, payload.EntriesURL)
 		if err != nil {
 			logger.Errorf(ctx, "Failed to read FAQ entries file: %v", err)
 			if errors.Is(err, asynq.SkipRetry) {
@@ -3720,26 +3694,33 @@ func (s *knowledgeService) ProcessFAQImport(ctx context.Context, t *asynq.Task) 
 			// On the last attempt there is nothing left to retry, so the record
 			// is closed here instead of being left at "processing" forever.
 			if isLastRetry {
-				const message = "导入文件下载失败，重试次数已用尽，请重新发起导入"
-				if updateErr := s.updateFAQImportProgressStatus(ctx, payload.TaskID, payload.InstanceID, payload.EnqueuedAt,
-					types.FAQImportStatusFailed, 0, len(payload.Entries), 0, message, err.Error()); updateErr != nil {
-					logger.Errorf(ctx, "Failed to record FAQ import download failure: %v", updateErr)
+				// A timed-out load must still publish its terminal state and release the KB.
+				cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+				defer cancel()
+				running, lookupErr := s.getRunningFAQImportInfo(cleanupCtx, payload.KBID)
+				if lookupErr != nil {
+					logger.Errorf(cleanupCtx, "Failed to check FAQ import instance before cleanup: %v", lookupErr)
+					return err
 				}
-				s.recordFAQImportKBActivity(ctx, &payload, nil, len(payload.Entries),
+				// A reused task ID may now belong to a newer import, including its progress and file.
+				if running != nil && !runningFAQImportInfoMatches(
+					running, payload.TaskID, payload.InstanceID, payload.EnqueuedAt) {
+					return err
+				}
+				progress, progressErr := s.GetFAQImportProgress(cleanupCtx, payload.TaskID)
+				if progressErr != nil {
+					progress = &types.FAQImportProgress{Total: payload.EntryCount}
+				}
+				if updateErr := s.updateFAQImportProgressStatus(cleanupCtx, payload.TaskID, payload.InstanceID,
+					payload.EnqueuedAt, types.FAQImportStatusFailed, progress.Progress, progress.Total,
+					progress.Processed, "读取导入数据失败", err.Error()); updateErr != nil {
+					logger.Errorf(cleanupCtx, "Failed to update task status to failed: %v", updateErr)
+				}
+				s.recordFAQImportKBActivity(cleanupCtx, &payload, progress, progress.Total,
 					types.AuditActionFAQImportFailed, types.AuditOutcomeFailed)
-				s.cleanupFAQEntriesFileOnFinalFailure(ctx, payload.EntriesURL, retryCount, maxRetry)
+				s.cleanupFAQEntriesFileOnFinalFailure(cleanupCtx, payload.EntriesURL, retryCount, maxRetry)
 			}
 			return err
-		}
-
-		var entries []types.FAQEntryPayload
-		if err := json.Unmarshal(entriesData, &entries); err != nil {
-			logger.Errorf(ctx, "Failed to unmarshal FAQ entries: %v", err)
-			// The file was written before its task was enqueued, so it is
-			// corrupt rather than half-written; retrying cannot repair it.
-			const message = "导入文件无法解析，请检查文件后重新导入"
-			s.refuseFAQImportTask(ctx, &payload, message, payload.EntriesURL)
-			return fmt.Errorf("%w: %s", asynq.SkipRetry, message)
 		}
 
 		payload.Entries = entries
@@ -4056,6 +4037,36 @@ func carryFAQImportResumeCursor(progress, existing *types.FAQImportProgress) {
 	if len(existing.SuccessEntries) > 0 {
 		progress.SuccessEntries = existing.SuccessEntries
 	}
+}
+
+func (s *knowledgeService) loadFAQImportEntries(
+	ctx context.Context, entriesURL string,
+) ([]types.FAQEntryPayload, error) {
+	reader, err := s.fileSvc.GetFile(ctx, entriesURL)
+	if err != nil {
+		logger.Errorf(ctx, "Failed to download FAQ entries from object storage: %v", err)
+		return nil, fmt.Errorf("failed to download entries: %w", err)
+	}
+	defer func() { _ = reader.Close() }()
+
+	// Read under the server's import budget: a file above it is deterministic
+	// (retrying cannot shrink it), which the worker tells apart with SkipRetry.
+	budget := secutils.GetFAQImportMaxJSONBytes()
+	entriesData, err := io.ReadAll(io.LimitReader(reader, budget+1))
+	if err != nil {
+		logger.Errorf(ctx, "Failed to read FAQ entries data: %v", err)
+		return nil, fmt.Errorf("failed to read entries data: %w", err)
+	}
+	if int64(len(entriesData)) > budget {
+		return nil, fmt.Errorf("%w: FAQ entries file exceeds the %d byte budget", asynq.SkipRetry, budget)
+	}
+
+	var entries []types.FAQEntryPayload
+	if err := json.Unmarshal(entriesData, &entries); err != nil {
+		logger.Errorf(ctx, "Failed to unmarshal FAQ entries: %v", err)
+		return nil, fmt.Errorf("failed to unmarshal entries: %w", err)
+	}
+	return entries, nil
 }
 
 // finalizeFAQValidation 完成 FAQ 验证/导入任务，生成失败条目 CSV（如果有）
