@@ -1,5 +1,5 @@
 -- Bind a local account to exactly one external OIDC identity (parity with
--- versioned migration 000140). Both columns are nullable so local accounts
+-- versioned migration 000137). Both columns are nullable so local accounts
 -- and pre-migration rows stay unbound; the unique index prevents two live
 -- accounts from claiming the same external identity.
 ALTER TABLE users ADD COLUMN oidc_issuer VARCHAR(255);

@@ -26,8 +26,8 @@ migrations/
 └── mysql/         # 00-init-db.sql，遗留的一次性 MySQL 建表脚本（未接入代码）
 ```
 
-- PostgreSQL 的 `versioned/` 从 `000000_init` 到 `000140_users_oidc_identity`（000137–000140 中的 000138/000139 是本分叉的令牌复用与 chunk 退款标记）；
-- `sqlite/` 以 `000000_init` 作为压平后的全量初始化（JSONB→TEXT、SERIAL→AUTOINCREMENT 等方言差异已适配），其后追加增量版本（当前到 `000056_users_oidc_identity`），同样由 golang-migrate 顺序执行；
+- PostgreSQL 的 `versioned/` 从 `000000_init` 到 `000140_im_session_mode_indexes`（000137–000139 是本分叉的 OIDC 身份、令牌复用与 chunk 退款标记；上游的 IM 会话索引迁移因 000137 被分叉占用而顺延为 000140）；
+- `sqlite/` 以 `000000_init` 作为压平后的全量初始化（JSONB→TEXT、SERIAL→AUTOINCREMENT 等方言差异已适配），其后追加增量版本，当前到 `000056_im_session_mode_indexes`（000053 是分叉的 OIDC 身份迁移，上游的 IM 会话索引迁移顺延为 000056），同样由 golang-migrate 顺序执行；
 - `uuid-ossp`、`vector`、`pg_trgm`、`pg_search` 等扩展由 `versioned/` 迁移自行创建（000000、000002）；BM25 索引使用中文 Lindera 分词器建在 `embeddings.content` 上；
 - `paradedb/00-init-db.sql` 除扩展外还含一份旧版建表语句，**没有被 compose 或代码引用**。不要把它挂成数据库 initdb 脚本：它先建出的旧表会让 `000000_init` 失败。
 
