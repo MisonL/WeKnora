@@ -68,7 +68,7 @@ func (r *embedChannelRepository) ListByTenant(
 }
 
 func (r *embedChannelRepository) Update(ctx context.Context, ch *types.EmbedChannel) error {
-	return r.db.WithContext(ctx).Save(ch).Error
+	return r.db.WithContext(ctx).Omit(omitSoftDeletedOnUpdate...).Save(ch).Error
 }
 
 func (r *embedChannelRepository) Delete(ctx context.Context, tenantID uint64, id string) error {

@@ -8,9 +8,11 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Tencent/WeKnora/internal/application/repository"
 	"github.com/Tencent/WeKnora/internal/application/service/retriever"
 	werrors "github.com/Tencent/WeKnora/internal/errors"
 	"github.com/Tencent/WeKnora/internal/logger"
+	"github.com/Tencent/WeKnora/internal/models/embedding"
 	"github.com/Tencent/WeKnora/internal/tracing/langfuse"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/Tencent/WeKnora/internal/types/interfaces"
@@ -298,10 +300,11 @@ func (s *knowledgeTagService) DeleteTag(ctx context.Context, id string, force bo
 		}
 		// Enqueue async task to delete knowledge files
 		payload := types.KnowledgeListDeletePayload{
-			KnowledgeBaseID: kb.ID,
-			TenantID:        tenantID,
-			KnowledgeIDs:    knowledgeIDs,
-			Initiator:       types.TaskInitiatorFromContext(ctx),
+			KnowledgeBaseID:     kb.ID,
+			TenantID:            tenantID,
+			KnowledgeIDs:        knowledgeIDs,
+			Initiator:           types.TaskInitiatorFromContext(ctx),
+			SettleRefundOnRetry: true,
 		}
 		langfuse.InjectTracing(ctx, &payload)
 		payloadBytes, err := json.Marshal(payload)
@@ -425,7 +428,9 @@ func (s *knowledgeTagService) ProcessIndexDelete(ctx context.Context, t *asynq.T
 	chunkIDs := payload.ChunkIDs
 	// The dedicated cleanup type always means "only rows that are already
 	// gone": its producer queues the task before (or beside) the row delete.
-	if payload.OnlyIfDeleted || t.Type() == types.TypeIndexDeleteIfDeleted {
+	onlyIfDeleted := payload.OnlyIfDeleted || t.Type() == types.TypeIndexDeleteIfDeleted ||
+		t.Type() == types.TypeIndexDeleteIfDeletedLegacy
+	if onlyIfDeleted {
 		// The ids are only known to be dead once their rows are actually
 		// soft-deleted: a row the delete never reached is still live and owns
 		// its vectors, so it must keep them. An id still live when this runs
@@ -479,6 +484,7 @@ func (s *knowledgeTagService) ProcessIndexDelete(ctx context.Context, t *asynq.T
 	const batchSize = 100
 	dimension := embeddingModel.GetDimensions()
 
+	deleted := make([]string, 0, len(chunkIDs))
 	for i := 0; i < len(chunkIDs); i += batchSize {
 		end := i + batchSize
 		if end > len(chunkIDs) {
@@ -490,10 +496,66 @@ func (s *knowledgeTagService) ProcessIndexDelete(ctx context.Context, t *asynq.T
 			logger.Warnf(ctx, "Failed to delete indices for chunks batch [%d-%d]: %v", i, end, err)
 			return err
 		}
+		deleted = append(deleted, batch...)
 		logger.Debugf(ctx, "Deleted indices batch [%d-%d] of %d chunks", i, end, len(chunkIDs))
 	}
 
 	logger.Infof(ctx, "Successfully deleted indices for %d chunks", len(payload.ChunkIDs))
+	return s.settleFAQCleanupRefunds(ctx, payload, retrieveEngine, embeddingModel, deleted)
+}
+
+// settleFAQCleanupRefunds returns the vector bytes the cleanup task removed to
+// the storage ledgers, at most once per chunk. This is the durable half of the
+// refund: a row whose synchronous delete removed its vectors but never got to
+// refund them (the process died in between, or the delete was cancelled) comes
+// back through this task, and the per-chunk claim inside SettleVectorRefunds
+// keeps the two paths from paying the same bytes twice.
+//
+// The refund happens only when the producer asked for it and restricted the
+// delete to already-deleted rows: sizing a refund from a chunk row is only
+// correct while that row is the sole owner of the vectors, and the worker must
+// not refund a vector whose row is still live. Payloads that came from another
+// producer keep their old behaviour and refund nothing.
+func (s *knowledgeTagService) settleFAQCleanupRefunds(ctx context.Context,
+	payload types.IndexDeletePayload, retrieveEngine *retriever.CompositeRetrieveEngine,
+	embeddingModel embedding.Embedder, chunkIDs []string,
+) error {
+	if !payload.RefundStorage || !payload.OnlyIfDeleted ||
+		payload.KBType != types.KnowledgeTypeFAQ || len(chunkIDs) == 0 || s.chunkRepo == nil {
+		return nil
+	}
+	if s.kbService == nil {
+		logger.Warnf(ctx, "Index delete task: cannot refund %d FAQ chunks, knowledge base service unavailable", len(chunkIDs))
+		return nil
+	}
+	kb, err := s.kbService.GetKnowledgeBaseByID(ctx, payload.KnowledgeBaseID)
+	if err != nil {
+		if errors.Is(err, repository.ErrKnowledgeBaseNotFound) {
+			logger.Warnf(ctx, "Index delete task: KB %s is gone; nothing to size a refund for %d FAQ chunks",
+				payload.KnowledgeBaseID, len(chunkIDs))
+			return nil
+		}
+		// The vectors are already removed. Only a retry can still settle their
+		// refund, so a transient read failure must reach Asynq, not be reported
+		// as success.
+		logger.Warnf(ctx, "Index delete task: cannot read KB %s to refund %d FAQ chunks: %v",
+			payload.KnowledgeBaseID, len(chunkIDs), err)
+		return err
+	}
+	if kb == nil || kb.TenantID != payload.TenantID {
+		logger.Warnf(ctx, "Index delete task: cannot refund %d FAQ chunks of KB %s: knowledge base not owned by tenant %d",
+			len(chunkIDs), payload.KnowledgeBaseID, payload.TenantID)
+		return nil
+	}
+	settlement, err := settleFAQVectorRefunds(
+		ctx, s.chunkRepo, payload.TenantID, kb, retrieveEngine, embeddingModel, chunkIDs)
+	if err != nil {
+		// A failed settlement left the markers untouched, so the retry pays.
+		return err
+	}
+	if settlement.Total > 0 {
+		logger.Infof(ctx, "Index delete task refunded %d bytes for deleted FAQ chunks", settlement.Total)
+	}
 	return nil
 }
 

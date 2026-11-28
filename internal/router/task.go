@@ -227,6 +227,18 @@ func NewWikiAsynqServer(svc interfaces.SystemSettingService) *asynq.Server {
 	return newAsynqServer(concurrency, types.QueueWeightsForPool(types.WorkerPoolWiki))
 }
 
+// registerIndexDeleteHandlers wires the three deletion task names to the same
+// handler. The legacy name must stay registered through at least one full
+// retry window after an upgrade so tasks an older release queued under it
+// still drain; asynq matches an exact type before the "index:delete" prefix,
+// and the handler switches on the payload's OnlyIfDeleted flag.
+func registerIndexDeleteHandlers(mux *asynq.ServeMux, handler asynq.HandlerFunc) {
+	mux.HandleFunc(types.TypeIndexDelete, handler)
+	// Cleanup variant: only touches vectors whose chunk row is already deleted.
+	mux.HandleFunc(types.TypeIndexDeleteIfDeleted, handler)
+	mux.HandleFunc(types.TypeIndexDeleteIfDeletedLegacy, handler)
+}
+
 func RunAsynqServer(params AsynqTaskParams) *asynq.ServeMux {
 	// Create a new mux and register all handlers
 	mux := asynq.NewServeMux()
@@ -294,10 +306,7 @@ func RunAsynqServer(params AsynqTaskParams) *asynq.ServeMux {
 	// Register knowledge list reparse handler
 	mux.HandleFunc(types.TypeKnowledgeListReparse, params.KnowledgeService.ProcessKnowledgeListReparse)
 
-	// Register index delete handler
-	mux.HandleFunc(types.TypeIndexDelete, params.TagService.ProcessIndexDelete)
-	// Cleanup variant: only touches vectors whose chunk row is already deleted.
-	mux.HandleFunc(types.TypeIndexDeleteIfDeleted, params.TagService.ProcessIndexDelete)
+	registerIndexDeleteHandlers(mux, params.TagService.ProcessIndexDelete)
 
 	// Register KB delete handler
 	mux.HandleFunc(types.TypeKBDelete, params.KnowledgeBaseService.ProcessKBDelete)

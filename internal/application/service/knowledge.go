@@ -543,12 +543,18 @@ func (s *knowledgeService) isKnowledgeSourceReplaced(ctx context.Context, knowle
 // updateKnowledgeUnlessSourceReplaced persists processing state only when this
 // worker still owns the source file. A no-op skip is preferred over rolling
 // file_path back to a blob ReplaceKnowledgeFile may already have deleted.
-func (s *knowledgeService) updateKnowledgeUnlessSourceReplaced(ctx context.Context, knowledge *types.Knowledge) error {
+// It reports whether the row was actually written: a skipped save did not move
+// any column, and callers that follow up with a ledger write must not assume
+// the row now carries this attempt's state.
+func (s *knowledgeService) updateKnowledgeUnlessSourceReplaced(ctx context.Context, knowledge *types.Knowledge) (bool, error) {
 	if s.isKnowledgeSourceReplaced(ctx, knowledge) {
 		logger.Infof(ctx, "Skip knowledge update for %s: source file was replaced", knowledge.ID)
-		return nil
+		return false, nil
 	}
-	return s.repo.UpdateKnowledge(ctx, knowledge)
+	if err := s.repo.UpdateKnowledge(ctx, knowledge); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // checkStorageEngineConfigured verifies that the knowledge base has a storage engine configured

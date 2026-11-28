@@ -63,7 +63,17 @@ export type TokenRefreshResult = {
   success: boolean
   data?: { token: string; refreshToken: string }
   message?: string
+  /** 429 and other transient failures must not be treated as a logout. */
+  retryable?: boolean
+  /** Server-provided Retry-After, in seconds, for a retryable failure. */
+  retryAfterSeconds?: number
 }
+
+// A 429 whose Retry-After is short is retried once inline: the sliding-window
+// budget usually frees a slot within a second or two, so the user never sees
+// the failure. A longer wait is surfaced instead — blocking the request for
+// most of a minute would look like a hang.
+const MAX_INLINE_RETRY_AFTER_SECONDS = 10
 
 export type RefreshAccessTokenOptions = {
   refresh?: (refreshToken: string) => Promise<TokenRefreshResult>
@@ -76,6 +86,20 @@ export type RefreshAccessTokenOptions = {
 const defaultMessages = {
   pleaseRelogin: 'Please log in again',
   tokenRefreshFailed: 'Token refresh failed',
+}
+
+export class AuthRefreshRateLimitedError extends Error {
+  constructor(message: string) {
+    super(message)
+    this.name = 'AuthRefreshRateLimitedError'
+  }
+}
+
+// The API layer sets `retryable` on a 429; callers that pass through a raw
+// request error still carry the non-enumerable `$httpStatus` marker.
+function isRetryableRefreshFailure(response: TokenRefreshResult): boolean {
+  const status = (response as TokenRefreshResult & { $httpStatus?: number }).$httpStatus
+  return response.retryable === true || status === 429
 }
 
 export class StreamAuthError extends Error {
@@ -161,8 +185,20 @@ export async function refreshAccessTokenShared(
     try {
       assertCurrentSession(session)
       if (!session.refreshToken) throw new Error(messages.pleaseRelogin)
-      const response = await refresh(session.refreshToken)
+      let response = await refresh(session.refreshToken)
       assertCurrentSession(session)
+      if (isRetryableRefreshFailure(response)) {
+        const waitSeconds = response.retryAfterSeconds
+        if (waitSeconds !== undefined && waitSeconds > 0 && waitSeconds <= MAX_INLINE_RETRY_AFTER_SECONDS) {
+          await new Promise((resolve) => setTimeout(resolve, waitSeconds * 1000))
+          assertCurrentSession(session)
+          response = await refresh(session.refreshToken)
+          assertCurrentSession(session)
+        }
+        if (isRetryableRefreshFailure(response)) {
+          throw new AuthRefreshRateLimitedError(response.message || messages.tokenRefreshFailed)
+        }
+      }
       if (!response.success || !response.data?.token) {
         throw new Error(response.message || messages.tokenRefreshFailed)
       }
@@ -176,6 +212,13 @@ export async function refreshAccessTokenShared(
       if (error instanceof AuthSessionChangedError) throw error
       if (activeRefresh?.session !== session || session.generation !== sessionGeneration) {
         throw new AuthSessionChangedError()
+      }
+      // A 429 says "come back shortly", not "your session is over". Clearing
+      // it signs out everyone behind that shared address, so leave the
+      // session intact and let the caller retry or surface the message.
+      if (error instanceof AuthRefreshRateLimitedError) {
+        throw new AuthRefreshRateLimitedError(
+          (error as Error).message || messages.tokenRefreshFailed)
       }
       if (!committing) {
         try {
@@ -220,7 +263,10 @@ export async function runStreamWithAuthRetry<T>(options: {
     let refreshedToken: string
     try {
       refreshedToken = await options.refreshAccessToken()
-    } catch {
+    } catch (refreshErr) {
+      // A 429 did not end the session: telling the user to log in again would
+      // send them through a flow that works and hides the real cause.
+      if (refreshErr instanceof AuthRefreshRateLimitedError) throw refreshErr
       throw new Error(options.reloginMessage)
     }
 

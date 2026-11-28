@@ -148,3 +148,29 @@ func TestUpdateTenantProfileAndChatHistoryConfigPreserveEachOther(t *testing.T) 
 		})
 	}
 }
+
+// A settings save carries a whole tenant snapshot. The storage meter is moved
+// by refunds and indexing in their own transactions, so the snapshot must not
+// write a value it read before one of those landed.
+func TestUpdateTenantDoesNotClobberStorageUsed(t *testing.T) {
+	db := setupTestDB(t)
+	ctx := context.Background()
+	repo := NewTenantRepository(db)
+
+	tenant := &types.Tenant{Name: "workspace", Status: "active", StorageUsed: 1000}
+	require.NoError(t, db.Create(tenant).Error)
+	snapshot, err := repo.GetTenantByID(ctx, tenant.ID)
+	require.NoError(t, err)
+
+	// A refund moves the meter after the snapshot was read.
+	require.NoError(t, db.Model(&types.Tenant{}).Where("id = ?", tenant.ID).
+		UpdateColumn("storage_used", 400).Error)
+
+	snapshot.Name = "renamed"
+	require.NoError(t, repo.UpdateTenant(ctx, snapshot))
+
+	stored, err := repo.GetTenantByID(ctx, tenant.ID)
+	require.NoError(t, err)
+	require.Equal(t, int64(400), stored.StorageUsed, "the refund's meter survives an unrelated settings save")
+	require.Equal(t, "renamed", stored.Name, "the fields the save owns are still written")
+}

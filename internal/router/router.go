@@ -365,6 +365,11 @@ func NewRouter(params RouterParams) *gin.Engine {
 func trustedProxies() []string {
 	raw, ok := os.LookupEnv("WEKNORA_TRUSTED_PROXIES")
 	if !ok {
+		logger.Warnf(context.Background(),
+			"[Router] WEKNORA_TRUSTED_PROXIES is not set; trusting loopback, RFC1918 and fc00::/7 proxies by default. "+
+				"A direct peer inside those ranges (another host on the same network) can then spoof "+
+				"X-Forwarded-For and evade per-IP limits: set the variable to the actual proxy network, "+
+				"or to an empty value to trust no proxy.")
 		return []string{
 			"127.0.0.0/8",
 			"::1/128",

@@ -164,6 +164,11 @@ type AuthToken struct {
 	ExpiresAt time.Time `json:"expires_at"`
 	// Whether the token is revoked
 	IsRevoked bool `json:"is_revoked" gorm:"default:false"`
+	// ReuseMarked is set when this refresh token is presented again after a
+	// rotation consumed it. The rotation that won the consume re-checks the
+	// flag after minting its replacement pair, so a bulk revoke that raced
+	// ahead of those inserts cannot leave the winner's session alive.
+	ReuseMarked bool `json:"-" gorm:"column:reuse_marked;not null;default:false"`
 	// Creation time of the token
 	CreatedAt time.Time `json:"created_at"`
 	// Last updated time of the token

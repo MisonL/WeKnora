@@ -194,6 +194,31 @@ func (r *fakeInvitationRepo) RevertAcceptedToPending(
 	return gormErrRecordNotFound
 }
 
+func (r *fakeInvitationRepo) ClaimPendingForAccept(ctx context.Context, id uint64) error {
+	for _, e := range r.rows {
+		if e.ID == id && e.Status == types.TenantInvitationStatusPending {
+			e.Status = types.TenantInvitationStatusAccepted
+			e.UpdatedAt = time.Now()
+			return nil
+		}
+	}
+	return gormErrRecordNotFound
+}
+
+func (r *fakeInvitationRepo) CompleteAccepted(
+	ctx context.Context, id uint64, respondedAt time.Time,
+) error {
+	for _, e := range r.rows {
+		if e.ID == id && e.Status == types.TenantInvitationStatusAccepted && e.RespondedAt == nil {
+			at := respondedAt
+			e.RespondedAt = &at
+			e.UpdatedAt = time.Now()
+			return nil
+		}
+	}
+	return gormErrRecordNotFound
+}
+
 func (r *fakeInvitationRepo) SweepExpired(
 	ctx context.Context, now time.Time,
 ) (int64, error) {

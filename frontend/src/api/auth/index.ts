@@ -396,10 +396,20 @@ export async function getCurrentTenant(): Promise<{ success: boolean; data?: Ten
   }
 }
 
+export type TokenRefreshResult = {
+  success: boolean
+  data?: { token: string; refreshToken: string }
+  message?: string
+  /** True for 429 and other transient failures — the session is still valid. */
+  retryable?: boolean
+  /** Server-provided Retry-After, in seconds, for a retryable failure. */
+  retryAfterSeconds?: number
+}
+
 /**
  * 刷新Token
  */
-export async function refreshToken(refreshToken: string): Promise<{ success: boolean; data?: { token: string; refreshToken: string }; message?: string }> {
+export async function refreshToken(refreshToken: string): Promise<TokenRefreshResult> {
   try {
     const response: any = await post('/api/v1/auth/refresh', { refreshToken })
     if (response && response.success) {
@@ -417,12 +427,17 @@ export async function refreshToken(refreshToken: string): Promise<{ success: boo
     // 其他情况直接返回原始消息
     return {
       success: false,
-      message: response?.message || t('error.auth.refreshTokenFailed')
+      message: response?.message || t('error.auth.refreshTokenFailed'),
+      retryable: response?.$httpStatus === 429,
     }
   } catch (error: any) {
+    const status = error?.$httpStatus ?? error?.response?.status
+    const retryAfter = error?.retryAfter
     return {
       success: false,
-      message: error.message || t('error.auth.refreshTokenFailed')
+      message: error.message || t('error.auth.refreshTokenFailed'),
+      retryable: status === 429,
+      ...(typeof retryAfter === 'number' && retryAfter > 0 ? { retryAfterSeconds: retryAfter } : {}),
     }
   }
 }

@@ -41,7 +41,21 @@ func escapeLikeKeyword(keyword string) string {
 // counter jump back up and never reach zero (the "stuck
 // pending_subtasks_count / never promoted to completed" bug). Omitting
 // the column here means Save can never touch it.
-var omitFieldsOnUpdate = []string{"DeletedAt", "PendingSubtasksCount"}
+//
+// StorageSize is omitted for the same reason, one ledger over: a refund
+// (per-chunk settlement, bulk knowledge delete, FAQ cleanup task) moves
+// storage_size in its own transaction, so a caller holding a snapshot from
+// before the refund would write the stale ledger back and make the refunded
+// bytes refundable a second time. Billing writes storage_size through
+// AddKnowledgeStorageSize / SetKnowledgeStorageSize, the refund settlement, or
+// UpdateKnowledgeForTransfer instead.
+var omitFieldsOnUpdate = []string{"DeletedAt", "PendingSubtasksCount", "StorageSize"}
+
+// omitSoftDeletedOnUpdate keeps a full-row Save from writing deleted_at. A
+// stale row read before another writer soft-deleted it would otherwise write
+// deleted_at=NULL back and resurrect the row, e.g. a knowledge base after its
+// delete already cleaned up, or a chunk whose vectors are gone.
+var omitSoftDeletedOnUpdate = []string{"DeletedAt"}
 
 // knowledgeRepository implements knowledge base and knowledge repository interface
 type knowledgeRepository struct {
@@ -364,6 +378,47 @@ func (r *knowledgeRepository) UpdateKnowledge(ctx context.Context, knowledge *ty
 	}
 	err := r.db.WithContext(ctx).Omit(omit...).Save(knowledge).Error
 	return err
+}
+
+// SetKnowledgeStorageSize writes the knowledge's storage ledger. The update is
+// scoped to a live row of the tenant: a row another writer soft-deleted is not
+// resurrected with a ledger the refund already cleared.
+func (r *knowledgeRepository) SetKnowledgeStorageSize(
+	ctx context.Context, tenantID uint64, id string, size int64,
+) error {
+	result := r.db.WithContext(ctx).Model(&types.Knowledge{}).
+		Where("tenant_id = ? AND id = ?", tenantID, id).
+		Updates(map[string]interface{}{"storage_size": size, "updated_at": time.Now()})
+	if result.Error != nil {
+		return result.Error
+	}
+	if result.RowsAffected != 1 {
+		return ErrKnowledgeNotFound
+	}
+	return nil
+}
+
+// AddKnowledgeStorageSize adds delta to the knowledge's storage ledger in one
+// statement, so the addition cannot overwrite a refund that lands concurrently.
+func (r *knowledgeRepository) AddKnowledgeStorageSize(
+	ctx context.Context, tenantID uint64, id string, delta int64,
+) error {
+	if delta == 0 {
+		return nil
+	}
+	result := r.db.WithContext(ctx).Model(&types.Knowledge{}).
+		Where("tenant_id = ? AND id = ?", tenantID, id).
+		Updates(map[string]interface{}{
+			"storage_size": gorm.Expr("COALESCE(storage_size, 0) + ?", delta),
+			"updated_at":   time.Now(),
+		})
+	if result.Error != nil {
+		return result.Error
+	}
+	if result.RowsAffected != 1 {
+		return ErrKnowledgeNotFound
+	}
+	return nil
 }
 
 // UpdateKnowledgeBatch updates knowledge items in batch

@@ -264,7 +264,24 @@ type KnowledgeRepository interface {
 	ListPagedKnowledgeByKnowledgeBaseID(ctx context.Context,
 		tenantID uint64, kbID string, page *types.Pagination, filter types.KnowledgeListFilter,
 	) ([]*types.Knowledge, int64, error)
+	// UpdateKnowledge persists the row with a full-row Save.
+	//
+	// The storage ledger (storage_size) is never written by this save. A
+	// caller's copy may predate a refund of the same knowledge, and writing the
+	// stale value back would make bytes that were already paid out refundable a
+	// second time. Ledger moves go through AddKnowledgeStorageSize,
+	// SetKnowledgeStorageSize, the refund settlement, or
+	// UpdateKnowledgeForTransfer.
 	UpdateKnowledge(ctx context.Context, knowledge *types.Knowledge) error
+	// SetKnowledgeStorageSize writes the knowledge's storage ledger to size.
+	// It only touches a live row of the tenant and reports ErrKnowledgeNotFound
+	// otherwise, so a late billing write cannot land on a deleted knowledge.
+	SetKnowledgeStorageSize(ctx context.Context, tenantID uint64, id string, size int64) error
+	// AddKnowledgeStorageSize atomically adds delta bytes to the knowledge's
+	// storage ledger (storage_size + delta in one statement), so it composes
+	// with a concurrent refund instead of overwriting it. Same row and tenant
+	// scope as SetKnowledgeStorageSize.
+	AddKnowledgeStorageSize(ctx context.Context, tenantID uint64, id string, delta int64) error
 	// UpdateKnowledgeForTransfer conditionally persists a transfer checkpoint
 	// and its storage delta in one transaction, without inserting missing rows.
 	UpdateKnowledgeForTransfer(ctx context.Context, before, after *types.Knowledge) error

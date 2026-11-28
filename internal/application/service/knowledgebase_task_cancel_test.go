@@ -236,6 +236,14 @@ func (kbCleanupChunkRepo) DeleteChunksByKnowledgeID(context.Context, uint64, str
 	return nil
 }
 
+// The KB cleanup refunds the deleted rows; these fakes exercise cancel/lease
+// bookkeeping, so the settlement reports nothing refunded.
+func (kbCleanupChunkRepo) SettleBulkKnowledgeRefunds(
+	context.Context, uint64, []string,
+) (*types.VectorRefundSettlement, error) {
+	return &types.VectorRefundSettlement{PerKnowledge: map[string]int64{}}, nil
+}
+
 type kbCleanupModelService struct {
 	interfaces.ModelService
 }

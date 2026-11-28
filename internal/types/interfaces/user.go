@@ -202,4 +202,12 @@ type AuthTokenRepository interface {
 	DeleteExpiredTokens(ctx context.Context) error
 	// RevokeTokensByUserID revokes all tokens for a user
 	RevokeTokensByUserID(ctx context.Context, userID string) error
+	// MarkRefreshTokenReuse records that a refresh token was presented again
+	// after rotation. The rotation that consumed it re-checks this mark after
+	// minting its replacement pair; see RefreshTokenReuseMarked.
+	MarkRefreshTokenReuse(ctx context.Context, tokenValue string) error
+	// RefreshTokenReuseMarked reports whether the token carries the reuse
+	// mark. The rotation winner calls it after inserting its new pair so a
+	// bulk revoke that raced ahead of those inserts cannot be missed.
+	RefreshTokenReuseMarked(ctx context.Context, tokenValue string) (bool, error)
 }

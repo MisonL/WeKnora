@@ -13,7 +13,22 @@ import (
 
 type parentChildKnowledgeRepo struct {
 	interfaces.KnowledgeRepository
-	knowledge *types.Knowledge
+	knowledge    *types.Knowledge
+	storageSizes []storageSizeWrite
+}
+
+type storageSizeWrite struct {
+	id   string
+	size int64
+}
+
+// SetKnowledgeStorageSize records the ledger write a persisted finalize makes;
+// the embedded repository would panic on the nil interface.
+func (r *parentChildKnowledgeRepo) SetKnowledgeStorageSize(
+	_ context.Context, _ uint64, id string, size int64,
+) error {
+	r.storageSizes = append(r.storageSizes, storageSizeWrite{id: id, size: size})
+	return nil
 }
 
 func (r *parentChildKnowledgeRepo) GetKnowledgeByID(

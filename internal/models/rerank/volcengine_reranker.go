@@ -1,12 +1,14 @@
 package rerank
 
 import (
+	"fmt"
 	"strings"
 	"time"
 
 	"github.com/Tencent/WeKnora/internal/models/api"
 	"github.com/Tencent/WeKnora/internal/models/api/volcengineknowledge"
 	modelruntime "github.com/Tencent/WeKnora/internal/models/runtime"
+	"github.com/Tencent/WeKnora/internal/utils"
 )
 
 const (
@@ -19,6 +21,12 @@ func newVolcengineClient(config *RerankerConfig, resolved *modelruntime.Resolved
 	secret := strings.TrimSpace(config.AppSecret)
 	if secret == "" {
 		secret = config.ExtraConfig["secret_key"]
+	}
+	if secret == "" {
+		return nil, fmt.Errorf("access key and secret key are required for Volcengine rerank")
+	}
+	if strings.HasPrefix(secret, utils.EncPrefix) {
+		return nil, fmt.Errorf("secret key could not be decrypted (SYSTEM_AES_KEY missing or rotated): re-enter the Volcengine Secret Key")
 	}
 	return volcengineknowledge.New(
 		volcengineknowledge.Config{

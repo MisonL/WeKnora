@@ -70,6 +70,8 @@ curl -X POST $BASE/api/v1/auth/invitations/lookup -H 'Content-Type: application/
 
 响应：200 `{"success":true,"user":{...},"active_tenant":{...},"memberships":[...],"token":"...","refresh_token":"..."}`
 
+限流：登录有独立的按 IP 计数桶（30 次/分钟），不再与匿名邀请查询/注册共用；超限返回 429，并带 `Retry-After`（按滑动窗口中最旧一次请求推算）。
+
 ```bash
 curl -X POST $BASE/api/v1/auth/login -H 'Content-Type: application/json' -d '{"email":"a@ex.com","password":"secret123"}'
 ```
@@ -132,7 +134,7 @@ curl -i "$BASE/api/v1/auth/oidc/start"
 
 | 查询参数 | 类型 | 必填 | 说明 |
 | --- | --- | --- | --- |
-| `redirect_uri` | string | 是 | 回调地址 |
+| `redirect_uri` | string | 是 | 回调地址，必须与本站同源（配置了 `FRONTEND_BASE_URL` 时与该 origin 比较，否则与本次请求的 `Host`/scheme 比较）或是站内相对路径；其它地址返回 400 |
 
 响应：200 `{"success":true,"authorization_url":"...","nonce":"..."}`
 
@@ -161,6 +163,8 @@ curl -i "$BASE/api/v1/auth/oidc/callback?code=xxx&state=yyy"
 | `refreshToken` | string | 是（`binding:"required"`） | refresh token |
 
 响应：200 `{"success":true,"access_token":"...","refresh_token":"..."}`
+
+限流：refresh 有独立按 IP 桶（120 次/分钟），与 login 的 30 次/分钟互不占用；超限返回 429（带 `Retry-After`）。两者分开计费意味着登录尝试不会耗掉换签额度，但同一出口 IP（NAT/代理后的一群用户）仍共享这 120 次额度，用尽后该地址的所有换签都会 429——客户端应把 429 视为可重试并保留会话，等待 `Retry-After` 后重试，而不是登出。
 
 ```bash
 curl -X POST $BASE/api/v1/auth/refresh -H 'Content-Type: application/json' -d '{"refreshToken":"<rt>"}'

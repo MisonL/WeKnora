@@ -5,10 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 
 	"github.com/Tencent/WeKnora/internal/common"
+	"github.com/Tencent/WeKnora/internal/logger"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/Tencent/WeKnora/internal/types/interfaces"
 	"gorm.io/gorm"
@@ -451,7 +453,7 @@ func (r *chunkRepository) ListChunksByParentIDsOnly(
 // except SeqID (auto-increment, must not be overwritten).
 // Make sure the chunk object is complete (e.g., fetched from DB) before calling this method.
 func (r *chunkRepository) UpdateChunk(ctx context.Context, chunk *types.Chunk) error {
-	return r.db.WithContext(ctx).Omit("SeqID").Save(chunk).Error
+	return r.db.WithContext(ctx).Omit("SeqID", "DeletedAt", "VectorRefundedAt").Save(chunk).Error
 }
 
 func (r *chunkRepository) CreateChunkRevision(ctx context.Context, revision *types.ChunkRevision) error {
@@ -523,7 +525,7 @@ func (r *chunkRepository) SaveChunks(ctx context.Context, chunks []*types.Chunk)
 	}
 	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		for _, chunk := range chunks {
-			if err := tx.Omit("SeqID").Save(chunk).Error; err != nil {
+			if err := tx.Omit("SeqID", "DeletedAt", "VectorRefundedAt").Save(chunk).Error; err != nil {
 				return err
 			}
 		}
@@ -866,6 +868,384 @@ func (r *chunkRepository) DeleteChunksIfUnchanged(
 		deleted = append(deleted, batchDeleted...)
 	}
 	return deleted, nil
+}
+
+// SettleVectorRefunds pays a deleted chunk's vector bytes back to the storage
+// ledgers exactly once. Each batch runs one transaction that selects this
+// tenant's soft-deleted and still-unrefunded rows under a row lock (where the
+// dialect has one), stamps vector_refunded_at on exactly those ids, subtracts
+// their total from tenants.storage_used and each knowledge's share from
+// knowledges.storage_size, and commits. Doing all four in one transaction is
+// what makes the marker meaningful: a refund that failed after the claim would
+// otherwise leave a row marked but never paid back, and the next refund path --
+// which cannot claim it again -- would then be unable to fix that.
+//
+// A batch whose rows changed between the select and the stamp refunds nothing
+// for that batch (SQLite has no row locks, so this is the only way to keep ids
+// another writer settled out of this caller's hands); the bytes stay billed,
+// which errs the same way every other refund failure in this subsystem does.
+// Both ledger columns clamp at zero, matching AdjustStorageUsed.
+// errVectorRefundRollback aborts one settlement batch's transaction after it
+// has already stamped the marker, so a batch that ends up paying nothing also
+// claims nothing. Returning nil here would commit the stamp and lose those
+// bytes for good: the marker means "refunded", and no later refund path can
+// claim a row it already carries. The outer loop treats it as "this batch
+// settled nothing" and moves on without reporting an error.
+var errVectorRefundRollback = errors.New("chunk repository: vector refund batch rolled back")
+
+func (r *chunkRepository) SettleVectorRefunds(
+	ctx context.Context, tenantID uint64, sizes map[string]int64,
+) (*types.VectorRefundSettlement, error) {
+	settlement := &types.VectorRefundSettlement{PerKnowledge: map[string]int64{}}
+	if len(sizes) == 0 {
+		return settlement, nil
+	}
+	ids := make([]string, 0, len(sizes))
+	for id := range sizes {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	for i := 0; i < len(ids); i += chunkFenceBatchSize {
+		end := i + chunkFenceBatchSize
+		if end > len(ids) {
+			end = len(ids)
+		}
+		batch := ids[i:end]
+		batchSizes := make(map[string]int64, len(batch))
+		for _, id := range batch {
+			batchSizes[id] = sizes[id]
+		}
+		// Merged only after the transaction commits: a closure-local append
+		// would report rows whose commit failed, and a caller that mirrored
+		// those bytes into its own copies would then differ from the stored
+		// ledgers it just refused to move.
+		var batchSettled *types.VectorRefundSettlement
+		txErr := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+			selectQuery := tx.Unscoped().
+				Where("tenant_id = ? AND id IN ? AND deleted_at IS NOT NULL AND vector_refunded_at IS NULL",
+					tenantID, batch)
+			if tx.Dialector.Name() != "sqlite" {
+				selectQuery = selectQuery.Clauses(clause.Locking{Strength: "UPDATE"})
+			}
+			var open []types.Chunk
+			if err := selectQuery.Select("id", "knowledge_id").Find(&open).Error; err != nil {
+				return err
+			}
+			if len(open) == 0 {
+				return nil
+			}
+			openIDs := make([]string, 0, len(open))
+			claimedSizes := int64(0)
+			perKnowledge := make(map[string]int64)
+			for _, row := range open {
+				openIDs = append(openIDs, row.ID)
+				claimedSizes += batchSizes[row.ID]
+				perKnowledge[row.KnowledgeID] += batchSizes[row.ID]
+			}
+			// The predicate repeats vector_refunded_at IS NULL so a row another
+			// writer claimed in between is not stamped twice; the count then
+			// disagrees with the selection.
+			res := tx.Unscoped().Model(&types.Chunk{}).
+				Where("tenant_id = ? AND id IN ? AND deleted_at IS NOT NULL AND vector_refunded_at IS NULL",
+					tenantID, openIDs).
+				UpdateColumn("vector_refunded_at", time.Now())
+			if res.Error != nil {
+				return res.Error
+			}
+			if int(res.RowsAffected) != len(open) {
+				// Another writer settled part of the batch between the select and
+				// the stamp (possible without row locks). Roll the whole batch
+				// back and report nothing so no row is both marked and unpaid, or
+				// refunded by both writers.
+				return errVectorRefundRollback
+			}
+			// Pay the knowledge ledgers first: each ledger caps what its chunks
+			// are allowed to return, so the paid amounts (not the requested
+			// ones) are what the tenant meter moves by. Lock order chunks ->
+			// knowledges -> tenants matches the bulk settlement and the
+			// knowledge transfer path, so no deadlock cycle forms between them.
+			paid, err := moveKnowledgeLedgers(tx, tenantID, perKnowledge)
+			if err != nil {
+				return err
+			}
+			paidTotal := int64(0)
+			for _, amount := range paid {
+				paidTotal += amount
+			}
+			if len(paid) == 0 {
+				// Every ledger this batch touched is gone (whole-knowledge
+				// deletes); the stamp above already keeps any later settlement
+				// from paying, so commit the claim and settle nothing.
+				batchSettled = &types.VectorRefundSettlement{
+					ChunkIDs:     openIDs,
+					PerKnowledge: map[string]int64{},
+				}
+				return nil
+			}
+			tenantMoved, err := settleTenantStorageUsed(tx, tenantID, paidTotal)
+			if err != nil {
+				return err
+			}
+			if !tenantMoved {
+				// The tenant meter row is gone for good; nothing bills these
+				// bytes, so undo the stamp (and the ledger writes) rather than
+				// leaving a false record of a refund that never happened.
+				return errVectorRefundRollback
+			}
+			batchSettled = &types.VectorRefundSettlement{
+				ChunkIDs:     openIDs,
+				Total:        paidTotal,
+				PerKnowledge: paid,
+			}
+			return nil
+		})
+		if errors.Is(txErr, errVectorRefundRollback) {
+			// Nothing was claimed or paid for this batch: the rows belonged to
+			// another writer by the time this one stamped, or the tenant meter
+			// row is gone. The bytes stay billed, which a retry of either refund
+			// path can still settle.
+			logger.Warnf(ctx,
+				"Skipped one vector refund batch: the claim was lost to a concurrent writer or the tenant meter is gone",
+			)
+			continue
+		}
+		if txErr != nil {
+			return settlement, txErr
+		}
+		if batchSettled == nil {
+			continue
+		}
+		settlement.ChunkIDs = append(settlement.ChunkIDs, batchSettled.ChunkIDs...)
+		settlement.Total += batchSettled.Total
+		for knowledgeID, size := range batchSettled.PerKnowledge {
+			settlement.PerKnowledge[knowledgeID] += size
+		}
+	}
+	return settlement, nil
+}
+
+// settleTenantStorageUsed subtracts refunded bytes from one tenant's meter
+// inside the caller's transaction, clamping at zero. The row is locked before
+// it is read so a concurrent reservation or refund cannot be lost.
+//
+// A tenant row that no longer exists at all (physically purged) refunds nothing
+// and is not an error: the meter it would have moved is gone, and reporting an
+// error here would make the durable cleanup task retry forever over bytes nobody
+// bills. Soft-deleted tenants are read through Unscoped, matching the meter's
+// own lifetime: their storage_used still exists.
+func settleTenantStorageUsed(tx *gorm.DB, tenantID uint64, refunded int64) (bool, error) {
+	if refunded <= 0 {
+		return true, nil
+	}
+	var tenant types.Tenant
+	query := tx.Unscoped().Model(&types.Tenant{})
+	if tx.Dialector.Name() != "sqlite" {
+		query = query.Clauses(clause.Locking{Strength: "UPDATE"})
+	}
+	if err := query.Where("id = ?", tenantID).First(&tenant).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return false, nil
+		}
+		return false, err
+	}
+	used := tenant.StorageUsed - refunded
+	if used < 0 {
+		used = 0
+	}
+	// A single-column write, not Save: a full-row write would re-encode the
+	// jsonb config columns from this snapshot and clobber credentials whose
+	// decryption failed in the meantime. Unscoped because a soft-deleted
+	// tenant's meter still exists and is still owed the refund; a scoped write
+	// would match nothing and silently lose it.
+	if err := tx.Unscoped().Model(&types.Tenant{}).Where("id = ?", tenantID).
+		UpdateColumn("storage_used", used).Error; err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// moveKnowledgeLedgers reduces each knowledge's ledger by at most the receipt
+// in perKnowledge, never below zero, and reports what each ledger actually
+// paid.
+//
+// A knowledge that still exists but holds fewer bytes than the receipt pays
+// only what it holds: the ledger is the record of what it was charged, so it
+// never returns bytes nobody billed (a clone into this KB, a re-index path that
+// did not charge). A knowledge row that is gone entirely pays the whole receipt:
+// the chunk rows that survived it were billed to the tenant meter before the
+// row was deleted, and nothing is left to double-count against.
+//
+// Writes run in knowledge-id order so two concurrent settlement transactions
+// lock the knowledge rows in the same sequence, which keeps them from forming
+// a deadlock cycle with each other.
+func moveKnowledgeLedgers(
+	tx *gorm.DB, tenantID uint64, perKnowledge map[string]int64,
+) (map[string]int64, error) {
+	paid := make(map[string]int64, len(perKnowledge))
+	ids := make([]string, 0, len(perKnowledge))
+	for knowledgeID := range perKnowledge {
+		ids = append(ids, knowledgeID)
+	}
+	sort.Strings(ids)
+	for _, knowledgeID := range ids {
+		size := perKnowledge[knowledgeID]
+		if size <= 0 {
+			continue
+		}
+		var knowledge types.Knowledge
+		query := tx.Unscoped().Model(&types.Knowledge{})
+		if tx.Dialector.Name() != "sqlite" {
+			query = query.Clauses(clause.Locking{Strength: "UPDATE"})
+		}
+		err := query.Where("tenant_id = ? AND id = ?", tenantID, knowledgeID).First(&knowledge).Error
+		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, err
+		}
+		amount := size
+		ledger := int64(0)
+		if err == nil {
+			ledger = knowledge.StorageSize
+			if ledger < amount {
+				amount = ledger
+			}
+		}
+		if amount <= 0 {
+			continue
+		}
+		if err == nil {
+			if uerr := tx.Unscoped().Model(&types.Knowledge{}).
+				Where("tenant_id = ? AND id = ?", tenantID, knowledgeID).
+				UpdateColumns(map[string]interface{}{"storage_size": ledger - amount, "updated_at": time.Now()}).Error; uerr != nil {
+				return nil, uerr
+			}
+		}
+		paid[knowledgeID] = amount
+	}
+	return paid, nil
+}
+
+// SettleBulkKnowledgeRefunds pays out the whole remaining ledger of each
+// knowledge in one transaction. See the interface for the contract.
+func (r *chunkRepository) SettleBulkKnowledgeRefunds(
+	ctx context.Context, tenantID uint64, knowledgeIDs []string,
+) (*types.VectorRefundSettlement, error) {
+	settlement := &types.VectorRefundSettlement{PerKnowledge: map[string]int64{}}
+	if len(knowledgeIDs) == 0 {
+		return settlement, nil
+	}
+	ids := append([]string(nil), knowledgeIDs...)
+	sort.Strings(ids)
+	// The transaction commits the claim, both ledgers and the meter together:
+	// a failure at any step rolls the claim back too, so the bytes stay billed
+	// (never claimed-but-unpaid) and a retry can pay them.
+	txErr := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		for i := 0; i < len(ids); i += chunkFenceBatchSize {
+			end := i + chunkFenceBatchSize
+			if end > len(ids) {
+				end = len(ids)
+			}
+			res := tx.Unscoped().Model(&types.Chunk{}).
+				Where("tenant_id = ? AND knowledge_id IN ? AND deleted_at IS NOT NULL AND vector_refunded_at IS NULL",
+					tenantID, ids[i:end]).
+				UpdateColumn("vector_refunded_at", time.Now())
+			if res.Error != nil {
+				return res.Error
+			}
+		}
+		var total int64
+		for i := 0; i < len(ids); i += chunkFenceBatchSize {
+			end := i + chunkFenceBatchSize
+			if end > len(ids) {
+				end = len(ids)
+			}
+			// Read the ledger NOW, inside the transaction, and lock it: a
+			// per-chunk settlement that won the race has already reduced it, and
+			// the plan-time snapshot the caller holds is stale by then.
+			query := tx.Unscoped().Model(&types.Knowledge{}).
+				Where("tenant_id = ? AND id IN ?", tenantID, ids[i:end]).
+				Select("id", "storage_size")
+			if tx.Dialector.Name() != "sqlite" {
+				query = query.Clauses(clause.Locking{Strength: "UPDATE"})
+			}
+			var rows []types.Knowledge
+			if err := query.Find(&rows).Error; err != nil {
+				return err
+			}
+			sort.Slice(rows, func(a, b int) bool { return rows[a].ID < rows[b].ID })
+			for _, row := range rows {
+				if row.StorageSize <= 0 {
+					continue
+				}
+				// Do not bump updated_at here: the document is being deleted,
+				// and the transfer CAS (UpdateKnowledgeForTransfer) matches the
+				// timestamp a caller loaded before this cleanup ran. Changing it
+				// under the caller fails the move/reparse checkpoint. The
+				// per-chunk settlement still records its refund on the row.
+				if err := tx.Unscoped().Model(&types.Knowledge{}).
+					Where("tenant_id = ? AND id = ?", tenantID, row.ID).
+					UpdateColumn("storage_size", 0).Error; err != nil {
+					return err
+				}
+				settlement.PerKnowledge[row.ID] = row.StorageSize
+				total += row.StorageSize
+			}
+		}
+		if total <= 0 {
+			return nil
+		}
+		moved, err := settleTenantStorageUsed(tx, tenantID, total)
+		if err != nil {
+			return err
+		}
+		if !moved {
+			// The meter row is gone: nothing bills these bytes any more. That is
+			// not an error, and the ledgers were just zeroed, which is still the
+			// right end state.
+			return nil
+		}
+		settlement.Total = total
+		return nil
+	})
+	if txErr != nil {
+		return nil, txErr
+	}
+	return settlement, nil
+}
+
+// SoftDeletedChunksByIDs returns the full rows of this tenant's soft-deleted
+// chunks among the given ids. A refund path uses it to rebuild the index info a
+// chunk indexed, because that is the only way to size a refund for a row whose
+// vectors were already removed by another path. Batched to stay under the
+// dialects' bind-parameter limits.
+func (r *chunkRepository) SoftDeletedChunksByIDs(
+	ctx context.Context, tenantID uint64, ids []string,
+) ([]*types.Chunk, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	known := make(map[string]struct{}, len(ids))
+	for _, id := range ids {
+		known[id] = struct{}{}
+	}
+	out := make([]*types.Chunk, 0, len(ids))
+	for i := 0; i < len(ids); i += chunkFenceBatchSize {
+		end := i + chunkFenceBatchSize
+		if end > len(ids) {
+			end = len(ids)
+		}
+		var batch []*types.Chunk
+		if err := r.db.WithContext(ctx).Unscoped().
+			Where("tenant_id = ? AND id IN ? AND deleted_at IS NOT NULL", tenantID, ids[i:end]).
+			Find(&batch).Error; err != nil {
+			return out, err
+		}
+		for _, chunk := range batch {
+			if _, ok := known[chunk.ID]; ok {
+				out = append(out, chunk)
+			}
+		}
+	}
+	return out, nil
 }
 
 // SoftDeletedChunkIDs returns the subset of ids whose chunk row of the tenant

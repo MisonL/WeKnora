@@ -122,8 +122,11 @@ func (r *tenantRepository) UpdateTenant(ctx context.Context, tenant *types.Tenan
 	// Settings handlers may carry an older snapshot of the whole tenant.
 	// Never let an unrelated update restore a cleared KB generation or
 	// re-enable indexing outside MessageService's history lock.
+	// The storage meter moves through AdjustStorageUsed and the refund
+	// settlements; a settings snapshot read before one of those would write the
+	// old value back and re-bill refunded bytes, so it is never written here.
 	return r.db.WithContext(ctx).Model(&types.Tenant{}).Where("id = ?", tenant.ID).
-		Omit("ChatHistoryConfig").Updates(tenant).Error
+		Omit("ChatHistoryConfig", "StorageUsed").Updates(tenant).Error
 }
 
 func (r *tenantRepository) SetChatHistoryConfig(

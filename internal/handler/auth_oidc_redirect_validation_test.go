@@ -38,7 +38,7 @@ func newOIDCURLTestRouter(t *testing.T, frontendBaseURL string) (*gin.Engine, *s
 
 func callOIDCURL(t *testing.T, r *gin.Engine, redirectURI string) *httptest.ResponseRecorder {
 	t.Helper()
-	req := httptest.NewRequest(http.MethodGet, "/auth/oidc/url?redirect_uri="+url.QueryEscape(redirectURI), nil)
+	req := httptest.NewRequest(http.MethodGet, "http://example.com/auth/oidc/url?redirect_uri="+url.QueryEscape(redirectURI), nil)
 	w := httptest.NewRecorder()
 	r.ServeHTTP(w, req)
 	return w
@@ -103,17 +103,45 @@ func TestOIDCURLAllowsExplicitDefaultPort(t *testing.T) {
 	}
 }
 
-// A deployment that never set FRONTEND_BASE_URL (the historical default) still
-// has a working OIDC login: the SPA submits an absolute URL built from
-// window.location.origin, and only the IdP's redirect-URI allow-list can
-// validate that origin. Refusing here made the upgrade break login outright.
-func TestOIDCURLAllowsAbsoluteRedirectWithoutAConfiguredBase(t *testing.T) {
+// With no configured origin, an absolute callback is checked against this
+// request's own origin. A drive-by cross-site call therefore cannot smuggle
+// in https://evil, while the SPA's absolute redirect_uri keeps working.
+func TestOIDCURLRejectsForeignAbsoluteRedirectWithoutAConfiguredBase(t *testing.T) {
 	r, captured := newOIDCURLTestRouter(t, "")
-	w := callOIDCURL(t, r, "https://app.example/callback")
+	for _, redirectURI := range []string{
+		"https://evil.example/callback",
+		"http://app.example/api/v1/auth/oidc/callback",
+	} {
+		w := callOIDCURL(t, r, redirectURI)
+		if w.Code != http.StatusBadRequest {
+			t.Fatalf("%q: status = %d, want 400 (body=%s)", redirectURI, w.Code, w.Body.String())
+		}
+	}
+	if *captured != "" {
+		t.Fatalf("service must not be called for a rejected redirect_uri, got %q", *captured)
+	}
+}
+
+// The historical default deployment (no FRONTEND_BASE_URL) submits the SPA's
+// absolute callback, which shares the request origin and must still work.
+func TestOIDCURLAllowsSameOriginAbsoluteRedirectWithoutAConfiguredBase(t *testing.T) {
+	r, captured := newOIDCURLTestRouter(t, "")
+	w := callOIDCURL(t, r, "http://example.com/api/v1/auth/oidc/callback")
 	if w.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200 (body=%s)", w.Code, w.Body.String())
 	}
-	if *captured != "https://app.example/callback" {
-		t.Fatalf("redirect_uri = %q, want the submitted URL", *captured)
+	if *captured != "http://example.com/api/v1/auth/oidc/callback" {
+		t.Fatalf("redirect_uri = %q, want the submitted same-origin URL", *captured)
+	}
+}
+
+func TestOIDCURLAllowsRelativeRedirectWithoutAConfiguredBase(t *testing.T) {
+	r, captured := newOIDCURLTestRouter(t, "")
+	w := callOIDCURL(t, r, "/api/v1/auth/oidc/callback")
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200 (body=%s)", w.Code, w.Body.String())
+	}
+	if *captured != "/api/v1/auth/oidc/callback" {
+		t.Fatalf("redirect_uri = %q, want the relative callback", *captured)
 	}
 }

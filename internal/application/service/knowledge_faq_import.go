@@ -2007,8 +2007,10 @@ func (s *knowledgeService) executeFAQImport(ctx context.Context, taskID string, 
 // retry either: the retried plan is recomputed from live rows and no longer
 // sees the soft-deleted ones, so the vectors would leak for good. They are
 // handed to the durable index-delete task instead (see
-// enqueueFAQIndexDeleteFallback); only the storage refund is skipped, which
-// errs toward not under-billing the tenant.
+// enqueueFAQIndexDeleteFallback), which deletes them and then refunds their
+// storage; the synchronous path above refunds first when its own delete
+// succeeds, and the per-chunk claim keeps whichever runs first from paying the
+// same bytes twice.
 func (s *knowledgeService) deleteReplacedFAQChunks(ctx context.Context, taskID string,
 	tenantID uint64, kb *types.KnowledgeBase, faqKnowledge *types.Knowledge, chunksToDelete []*types.Chunk,
 ) error {
@@ -2096,8 +2098,10 @@ func (s *knowledgeService) deleteReplacedFAQChunks(ctx context.Context, taskID s
 // enqueueFAQIndexDeleteFallback hands chunk ids whose rows are already
 // soft-deleted to the durable index-delete task. The import's own retry cannot
 // finish the job: it recomputes its plan from live rows, and these rows are
-// gone. The async task deletes by chunk id, retries on its own, and is safe to
-// run against ids the synchronous attempt already removed.
+// gone. The async task deletes by chunk id, retries on its own, refunds the
+// storage of the vectors it removes, and is safe to run against ids the
+// synchronous attempt already removed: the per-chunk refund claim makes the
+// second attempt pay nothing.
 func (s *knowledgeService) enqueueFAQIndexDeleteFallback(
 	ctx context.Context, tenantID uint64, kb *types.KnowledgeBase, chunkIDs []string,
 	onlyIfDeleted bool, delay time.Duration,
@@ -2138,6 +2142,7 @@ func (s *knowledgeService) enqueueOneFAQIndexDeleteFallback(
 		EffectiveEngines: tenantInfo.GetEffectiveEngines(),
 		VectorStoreID:    kb.VectorStoreID,
 		OnlyIfDeleted:    onlyIfDeleted,
+		RefundStorage:    onlyIfDeleted,
 	}
 	langfuse.InjectTracing(ctx, &payload)
 	payloadBytes, err := json.Marshal(payload)
@@ -2159,30 +2164,48 @@ func (s *knowledgeService) enqueueOneFAQIndexDeleteFallback(
 	taskType := types.TypeIndexDelete
 	if onlyIfDeleted {
 		// A distinct type is what keeps a consumer from a previous release
-		// from deleting vectors of rows this import never removed: it ignores
-		// the payload flag, and an unknown type is retried rather than run
-		// against the wrong semantics.
+		// from running this with the wrong semantics: asynq dispatches by
+		// longest prefix, so a name beginning with "index:delete" is claimed
+		// by an older consumer whose handler ignores OnlyIfDeleted. An
+		// unknown type is retried rather than deleting live rows' vectors.
 		taskType = types.TypeIndexDeleteIfDeleted
 	}
 	task := asynq.NewTask(taskType, payloadBytes, options...)
-	if _, err := s.task.Enqueue(task); err != nil {
-		// Nothing retries this: the rows are already soft-deleted, so the
-		// import's own retry recomputes a plan that cannot see them. The ids go
-		// into the log so an operator can clear the vectors by hand; that is the
-		// only remaining recovery path for this batch.
-		sample := chunkIDs
-		if len(sample) > 20 {
-			sample = sample[:20]
+	// The hand-over must survive the caller going away: an import whose request
+	// was cancelled still soft-deleted the rows, and its own retry can no
+	// longer see them. A transient queue failure is retried here; the backoff
+	// stays short because the common cause (the queue store briefly refusing
+	// writes) clears in seconds, and each attempt re-sends the same payload.
+	enqueueCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancel()
+	var enqueueErr error
+	for attempt := 0; attempt < 3; attempt++ {
+		if attempt > 0 {
+			select {
+			case <-time.After(time.Duration(attempt) * 300 * time.Millisecond):
+			case <-enqueueCtx.Done():
+			}
 		}
-		logger.ErrorWithFields(ctx, err, map[string]interface{}{
-			"kb_id":           kb.ID,
-			"tenant_id":       tenantID,
-			"chunk_id_count":  len(chunkIDs),
-			"chunk_id_sample": sample,
-		})
-		return
+		if _, enqueueErr = s.task.Enqueue(task); enqueueErr == nil {
+			logger.Infof(ctx, "FAQ import: handed %d orphaned vectors to the index delete task", len(chunkIDs))
+			return
+		}
+		logger.Warnf(ctx, "FAQ import: index delete fallback enqueue attempt %d/3 failed: %v", attempt+1, enqueueErr)
 	}
-	logger.Infof(ctx, "FAQ import: handed %d orphaned vectors to the index delete task", len(chunkIDs))
+	// Nothing retries this: the rows are already soft-deleted, so the import's
+	// own retry recomputes a plan that cannot see them. The ids go into the log
+	// so an operator can clear the vectors by hand; that is the only remaining
+	// recovery path for this batch.
+	sample := chunkIDs
+	if len(sample) > 20 {
+		sample = sample[:20]
+	}
+	logger.ErrorWithFields(ctx, enqueueErr, map[string]interface{}{
+		"kb_id":           kb.ID,
+		"tenant_id":       tenantID,
+		"chunk_id_count":  len(chunkIDs),
+		"chunk_id_sample": sample,
+	})
 }
 
 // updateFAQImportProgressStatus updates the FAQ import progress in Redis
@@ -2436,16 +2459,16 @@ func faqImportCallerTenant(ctx context.Context) uint64 {
 	return tenantID
 }
 
-// validateClientFAQTaskTenant refuses a client-chosen task id that embeds
-// another tenant. The id decides the progress key's tenant segment, so an
-// id minted elsewhere would let its submitter write (and overwrite) a record
-// under a tenant that does not own the import. Ids without an embedded
-// tenant stay keyed by the execution tenant, which is already the caller's
-// own scope.
+// validateClientFAQTaskTenant refuses a client-chosen task id that does not
+// carry a tenant segment, or that embeds a tenant other than the caller's.
+// The id decides the progress key's tenant segment, and the progress routes
+// resolve the polling tenant from it (utils.TaskTenantID). An id without a
+// tenant would be accepted here but rejected by the poll route, so the
+// submitter could never read back the task it just created.
 func validateClientFAQTaskTenant(taskID string, callerTenantID, executionTenantID uint64) error {
 	embedded, err := secutils.TaskTenantID(taskID)
 	if err != nil || embedded == 0 {
-		return nil
+		return werrors.NewBadRequestError("task_id 格式不合法（必须包含租户段）")
 	}
 	if embedded == callerTenantID || embedded == executionTenantID {
 		return nil
@@ -3212,7 +3235,7 @@ func (s *knowledgeService) indexFAQChunks(ctx context.Context,
 	indexInfo := make([]*types.IndexInfo, 0)
 	chunkIDs := make([]string, 0, len(chunks))
 	for _, chunk := range chunks {
-		infoList, err := s.buildFAQIndexInfoList(ctx, kb, chunk)
+		infoList, err := buildFAQIndexInfoList(ctx, kb, chunk)
 		if err != nil {
 			return err
 		}
@@ -3296,9 +3319,12 @@ func (s *knowledgeService) indexFAQChunks(ctx context.Context,
 		adjustStartTime := time.Now()
 		// The bytes were already reserved before indexing; the write above
 		// completes that reservation, so it must not be adjusted again. The
-		// reservation is only marked complete once the knowledge row that
-		// carries the new StorageSize is persisted: until then a failure has
-		// to refund it, or the retry would reserve the same bytes again.
+		// reservation is only marked complete once the knowledge row's ledger
+		// carries the new bytes: until then a failure has to refund it, or the
+		// retry would reserve the same bytes again. The ledger itself is moved
+		// by AddKnowledgeStorageSize below, never by the full-row save: the
+		// in-memory knowledge snapshot may predate a refund, and the increment
+		// is what composes with one.
 		tenantInfo.StorageUsed += size
 		knowledge.StorageSize += size
 		adjustDuration := time.Since(adjustStartTime)
@@ -3312,6 +3338,13 @@ func (s *knowledgeService) indexFAQChunks(ctx context.Context,
 	knowledge.UpdatedAt = now
 	knowledge.ProcessedAt = &now
 	err = s.repo.UpdateKnowledge(ctx, knowledge)
+	if err == nil && adjustStorage && size > 0 {
+		// The row is persisted; record its ledger with an atomic add so a
+		// refund that ran while this index was in flight is not overwritten.
+		if ledgerErr := s.repo.AddKnowledgeStorageSize(ctx, knowledge.TenantID, knowledge.ID, size); ledgerErr != nil {
+			err = fmt.Errorf("failed to record FAQ storage usage: %w", ledgerErr)
+		}
+	}
 	updateDuration := time.Since(updateStartTime)
 	if updateDuration > 50*time.Millisecond {
 		logger.Debugf(ctx, "indexFAQChunks: updated knowledge in %v", updateDuration)
@@ -3352,39 +3385,95 @@ func (s *knowledgeService) deleteFAQChunkVectors(ctx context.Context,
 	if err != nil {
 		return err
 	}
-
-	indexInfo := make([]*types.IndexInfo, 0)
 	chunkIDs := make([]string, 0, len(chunks))
 	for _, chunk := range chunks {
-		infoList, err := s.buildFAQIndexInfoList(ctx, kb, chunk)
-		if err != nil {
-			return err
-		}
-		indexInfo = append(indexInfo, infoList...)
 		chunkIDs = append(chunkIDs, chunk.ID)
 	}
-
-	size := retrieveEngine.EstimateStorageSize(ctx, embeddingModel, indexInfo)
 	if err := retrieveEngine.DeleteByChunkIDList(ctx, chunkIDs, embeddingModel.GetDimensions(), types.KnowledgeTypeFAQ); err != nil {
 		return err
 	}
-	if size > 0 {
-		// Refunding a deletion must not be skipped because the caller went
-		// away: the vectors are gone either way.
-		if err := s.tenantRepo.AdjustStorageUsed(context.WithoutCancel(ctx), tenantInfo.ID, -size); err == nil {
-			tenantInfo.StorageUsed -= size
-			if tenantInfo.StorageUsed < 0 {
-				tenantInfo.StorageUsed = 0
-			}
-		}
-		if knowledge.StorageSize >= size {
-			knowledge.StorageSize -= size
-		} else {
-			knowledge.StorageSize = 0
+	settlement, err := settleFAQVectorRefunds(
+		ctx, s.chunkRepo, tenantInfo.ID, kb, retrieveEngine, embeddingModel, chunkIDs)
+	if err != nil {
+		return err
+	}
+	// Mirror the ledgers the settlement transaction moved. It also stamped the
+	// knowledge row's updated_at whenever it paid, so the container document
+	// records a deletion that was actually paid for; a repeat that settled
+	// nothing changes no row.
+	if settlement.Total > 0 {
+		tenantInfo.StorageUsed -= settlement.Total
+		if tenantInfo.StorageUsed < 0 {
+			tenantInfo.StorageUsed = 0
 		}
 	}
-	knowledge.UpdatedAt = time.Now()
-	return s.repo.UpdateKnowledge(ctx, knowledge)
+	if knowledge != nil {
+		if share := settlement.PerKnowledge[knowledge.ID]; share > 0 {
+			knowledge.StorageSize -= share
+			if knowledge.StorageSize < 0 {
+				knowledge.StorageSize = 0
+			}
+		}
+	}
+	return nil
+}
+
+// settleFAQVectorRefunds is the shared half of every FAQ vector refund: it
+// sizes the removed vectors of the given ids from their soft-deleted chunk rows
+// (FAQ index info is a pure function of (kb, chunk), so that is exactly what
+// indexing reserved) and hands the sizes to SettleVectorRefunds, which claims
+// the rows and pays for exactly the ones it won, atomically. Ids a previous
+// path already settled -- the synchronous delete, the durable cleanup task, a
+// bulk knowledge delete that stamped the rows, or any retry -- are not claimed
+// again, so each chunk's bytes return to the ledgers exactly once. A row whose
+// vectors remain (its delete never succeeded) is not soft-deleted and is never
+// claimed: nothing is refunded for bytes that are still there.
+//
+// The settlement must not be skipped because the caller went away -- the
+// vectors are gone either way -- so its writes run on a context detached from
+// the request or task.
+func settleFAQVectorRefunds(
+	ctx context.Context,
+	chunkRepo interfaces.ChunkRepository,
+	tenantID uint64,
+	kb *types.KnowledgeBase,
+	retrieveEngine *retriever.CompositeRetrieveEngine,
+	embeddingModel embedding.Embedder,
+	chunkIDs []string,
+) (*types.VectorRefundSettlement, error) {
+	refundCtx := context.WithoutCancel(ctx)
+	empty := &types.VectorRefundSettlement{PerKnowledge: map[string]int64{}}
+	if len(chunkIDs) == 0 || chunkRepo == nil {
+		return empty, nil
+	}
+	rows, err := chunkRepo.SoftDeletedChunksByIDs(refundCtx, tenantID, chunkIDs)
+	if err != nil {
+		return nil, fmt.Errorf("read deleted FAQ chunks for storage refund: %w", err)
+	}
+	sizes := make(map[string]int64, len(rows))
+	for _, chunk := range rows {
+		if chunk.ChunkType != types.ChunkTypeFAQ {
+			continue
+		}
+		infoList, err := buildFAQIndexInfoList(refundCtx, kb, chunk)
+		if err != nil {
+			logger.Warnf(ctx, "FAQ storage refund: cannot size chunk %s, its bytes stay billed: %v", chunk.ID, err)
+			continue
+		}
+		if size := retrieveEngine.EstimateStorageSize(refundCtx, embeddingModel, infoList); size > 0 {
+			sizes[chunk.ID] = size
+		}
+	}
+	if len(sizes) == 0 {
+		return empty, nil
+	}
+	settlement, err := chunkRepo.SettleVectorRefunds(refundCtx, tenantID, sizes)
+	if err != nil {
+		// The settlement transaction rolled back, marker included: the bytes
+		// stay billed and a retry of either refund path can still settle them.
+		return nil, fmt.Errorf("settle FAQ vector storage refund: %w", err)
+	}
+	return settlement, nil
 }
 
 // faqImportCompletedOutcome classifies a finished import for the activity log.

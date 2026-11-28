@@ -119,3 +119,84 @@ func TestCookieHeaderIsEncryptedAtRest(t *testing.T) {
 		t.Fatalf("non-secret header must stay readable: %s", raw)
 	}
 }
+
+// Env vars handed to a stdio MCP process routinely carry credentials. They
+// live in the same row as encrypted headers and must not be the plaintext
+// exception; non-secret process settings stay readable.
+func TestMCPEnvVarsEncryptsSensitiveValues(t *testing.T) {
+	withAESKey(t, testAESKey32)
+	env := MCPEnvVars{
+		"SERVICE_TOKEN": "env-token-secret",
+		"DB_PASSWORD":   "env-password-secret",
+		"MCP_API_KEY":   "env-api-key-secret",
+		"LOG_LEVEL":     "debug",
+	}
+	raw, err := env.Value()
+	require.NoError(t, err)
+	encoded := string(raw.([]byte))
+	for _, secret := range []string{"env-token-secret", "env-password-secret", "env-api-key-secret"} {
+		assert.NotContains(t, encoded, secret)
+	}
+	assert.Contains(t, encoded, "enc:v1:")
+	assert.Contains(t, encoded, `"LOG_LEVEL":"debug"`)
+	assert.Equal(t, "env-token-secret", env["SERVICE_TOKEN"], "Value must not mutate the live config")
+
+	var loaded MCPEnvVars
+	require.NoError(t, loaded.Scan(raw.([]byte)))
+	assert.Equal(t, "env-token-secret", loaded["SERVICE_TOKEN"])
+	assert.Equal(t, "env-password-secret", loaded["DB_PASSWORD"])
+	assert.Equal(t, "env-api-key-secret", loaded["MCP_API_KEY"])
+	assert.Equal(t, "debug", loaded["LOG_LEVEL"])
+}
+
+func TestMCPEnvVarsScanAcceptsLegacyPlaintext(t *testing.T) {
+	withAESKey(t, testAESKey32)
+	legacy := []byte(`{"SERVICE_TOKEN":"legacy-plain","LOG_LEVEL":"info"}`)
+	var loaded MCPEnvVars
+	require.NoError(t, loaded.Scan(legacy))
+	assert.Equal(t, "legacy-plain", loaded["SERVICE_TOKEN"])
+	assert.Equal(t, "info", loaded["LOG_LEVEL"])
+}
+
+// Headers that carry credentials under names the first rule set missed must be
+// encrypted too. A value written in plaintext stays readable via the lenient
+// decrypt, so widening the rule set only changes what new writes store.
+func TestMCPHeadersEncryptsAdditionalCredentialNames(t *testing.T) {
+	withAESKey(t, testAESKey32)
+	encrypted := map[string]string{
+		"X-Access-Key":        "ak-value",
+		"X-Private-Key":       "pk-value",
+		"X-Passphrase":        "pp-value",
+		"DB-Password":         "pw-value",
+		"Proxy-Passwd":        "wd-value",
+		"X-Credential":        "cred-value",
+		"X-Session":           "session-value",
+		"Set-Cookie":          "sid=value",
+		"X-Aws-Session-Token": "sts-value",
+	}
+	headers := MCPHeaders{}
+	for name, value := range encrypted {
+		headers[name] = value
+	}
+	raw, err := headers.Value()
+	require.NoError(t, err)
+	encoded := string(raw.([]byte))
+	for _, name := range []string{
+		"X-Access-Key", "X-Private-Key", "DB-Password", "Proxy-Passwd",
+		"X-Credential", "X-Session", "Set-Cookie", "X-Aws-Session-Token",
+		"X-Passphrase",
+	} {
+		assert.NotContains(t, encoded, encrypted[name], "%s carries a credential and must be encrypted", name)
+	}
+	// Non-credential headers stay readable.
+	headers["X-Session-Mode"] = "stateless"
+	raw, err = headers.Value()
+	require.NoError(t, err)
+	assert.Contains(t, string(raw.([]byte)), `"X-Session-Mode":"stateless"`)
+
+	var loaded MCPHeaders
+	require.NoError(t, loaded.Scan(raw.([]byte)))
+	for name, value := range encrypted {
+		assert.Equal(t, value, loaded[name], "%s round-trips", name)
+	}
+}

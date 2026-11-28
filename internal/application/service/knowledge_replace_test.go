@@ -136,6 +136,24 @@ func (replaceFileChunks) ListImageInfoByKnowledgeIDs(
 
 func (replaceFileChunks) DeleteChunksByKnowledgeID(context.Context, uint64, string) error { return nil }
 
+// The bulk-delete paths claim chunk rows before refunding storage in bulk; these
+// fakes exercise ordering, not the ledger, so the settlement reports nothing stamped.
+func (replaceFileChunks) SettleVectorRefunds(
+	context.Context, uint64, map[string]int64,
+) (*types.VectorRefundSettlement, error) {
+	return &types.VectorRefundSettlement{PerKnowledge: map[string]int64{}}, nil
+}
+
+func (replaceFileChunks) SettleBulkKnowledgeRefunds(
+	context.Context, uint64, []string,
+) (*types.VectorRefundSettlement, error) {
+	return &types.VectorRefundSettlement{PerKnowledge: map[string]int64{}}, nil
+}
+
+func (replaceFileChunks) SoftDeletedChunksByIDs(context.Context, uint64, []string) ([]*types.Chunk, error) {
+	return nil, nil
+}
+
 type replaceFileChunkService struct{ interfaces.ChunkService }
 
 func (replaceFileChunkService) GetRepository() interfaces.ChunkRepository { return replaceFileChunks{} }
@@ -440,7 +458,9 @@ func TestUpdateKnowledgeUnlessSourceReplacedSkipsStaleSave(t *testing.T) {
 	stale.ParseStatus = types.ParseStatusFailed
 	h.repo.row.FilePath = "new/file.md"
 
-	require.NoError(t, h.svc.updateKnowledgeUnlessSourceReplaced(h.ctx, &stale))
+	persisted, err := h.svc.updateKnowledgeUnlessSourceReplaced(h.ctx, &stale)
+	require.NoError(t, err)
+	assert.False(t, persisted, "a stale save reports that it wrote nothing")
 	assert.Equal(t, "new/file.md", h.repo.row.FilePath)
 	assert.NotEqual(t, types.ParseStatusFailed, h.repo.row.ParseStatus)
 }

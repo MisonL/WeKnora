@@ -1427,7 +1427,7 @@ func (s *knowledgeService) triggerManualProcessing(ctx context.Context,
 				knowledge.ParseStatus = types.ParseStatusFailed
 				knowledge.ErrorMessage = fmt.Sprintf("store manual inline image: %v", resolveErr)
 				knowledge.UpdatedAt = time.Now()
-				if updateErr := s.updateKnowledgeUnlessSourceReplaced(ctx, knowledge); updateErr != nil {
+				if _, updateErr := s.updateKnowledgeUnlessSourceReplaced(ctx, knowledge); updateErr != nil {
 					logger.Errorf(ctx,
 						"Failed to persist manual inline image failure for %s: %v", knowledge.ID, updateErr)
 				}
@@ -1451,7 +1451,7 @@ func (s *knowledgeService) triggerManualProcessing(ctx context.Context,
 		knowledge.UpdatedAt = time.Now()
 		s.beginStage(ctx, knowledge.ID, types.StageChunking, nil)
 		s.failStage(ctx, knowledge.ID, types.StageChunking, werrors.ErrCodeChunkingFailed, message, nil)
-		if err := s.updateKnowledgeUnlessSourceReplaced(ctx, knowledge); err != nil {
+		if _, err := s.updateKnowledgeUnlessSourceReplaced(ctx, knowledge); err != nil {
 			return fmt.Errorf("%w: persist manual inline image failure: %v", asynq.SkipRetry, err)
 		}
 		return fmt.Errorf("%s: %w", message, asynq.SkipRetry)

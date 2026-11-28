@@ -52,6 +52,25 @@ func IsImageChildChunkType(t ChunkType) bool {
 	return t == ChunkTypeImageOCR || t == ChunkTypeImageCaption || t == ChunkTypeImageVector
 }
 
+// VectorRefundSettlement reports what one idempotent vector-refund settlement
+// actually paid: the chunk rows it newly claimed, the bytes subtracted from the
+// tenant storage meter (the claim-time sum of the requested per-chunk sizes),
+// and the per-knowledge shares of those bytes. A caller that holds an in-memory
+// copy of the tenant or of a knowledge row uses this to mirror the same
+// subtraction, and clamps its own copy at zero; the stored columns are clamped
+// inside the settlement transaction.
+type VectorRefundSettlement struct {
+	// ChunkIDs are the ids whose vector_refunded_at this call flipped from
+	// NULL, i.e. the rows whose bytes it refunded.
+	ChunkIDs []string
+	// Total is the sum of the settled chunks' sizes; the tenant meter moved by
+	// exactly this (or to zero if that would have made it negative).
+	Total int64
+	// PerKnowledge is the same sum grouped by knowledge_id, i.e. how much each
+	// knowledges.storage_size was decremented.
+	PerKnowledge map[string]int64
+}
+
 // ChunkStatus 定义了不同状态的 Chunk
 type ChunkStatus int
 
@@ -193,6 +212,12 @@ type Chunk struct {
 	UpdatedAt time.Time `json:"updated_at"`
 	// Soft delete marker, supports data recovery
 	DeletedAt gorm.DeletedAt `json:"deleted_at"               gorm:"index"`
+	// VectorRefundedAt marks the moment the vector-store bytes of this chunk
+	// were returned to the tenant storage meter. The synchronous vector
+	// delete and the durable cleanup task both claim it before refunding, so
+	// the bytes are refunded exactly once no matter how often either path
+	// runs or retries.
+	VectorRefundedAt *time.Time `json:"-" gorm:"column:vector_refunded_at"`
 	// ContextHeader is a Markdown heading breadcrumb prepended when indexing.
 	// It is persisted so a later content edit can rebuild the same index input.
 	ContextHeader string `json:"-" gorm:"type:text"`

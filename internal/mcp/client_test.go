@@ -156,3 +156,19 @@ func TestApplyAuthHeadersDropsCiphertextValues(t *testing.T) {
 		t.Fatalf("non-secret header = %q, want plain", headers["X-Trace"])
 	}
 }
+
+// svc.Headers is encrypted at rest like custom_headers. A service without an
+// AuthConfig took the early return and never reached the ciphertext cleanup,
+// so an undecryptable header was sent upstream. The cleanup must not depend on
+// AuthConfig being present.
+func TestApplyAuthHeadersDropsCiphertextWhenAuthConfigAbsent(t *testing.T) {
+	headers := map[string]string{"X-Session": "enc:v1:BBBB", "X-Trace": "plain"}
+	applyAuthHeaders(headers, nil)
+
+	if _, ok := headers["X-Session"]; ok {
+		t.Fatal("ciphertext service header must not be sent")
+	}
+	if headers["X-Trace"] != "plain" {
+		t.Fatalf("non-secret header = %q, want plain", headers["X-Trace"])
+	}
+}

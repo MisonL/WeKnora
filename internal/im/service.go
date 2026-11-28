@@ -3482,11 +3482,30 @@ func (s *Service) SetChannelKnowledgeBaseID(ctx context.Context, channel *IMChan
 // bot_identity is derived from the credentials, so it is omitted too: saving
 // it from the placeholder document would blank the unique identity that
 // duplicate-bot detection depends on.
+// saveChannel persists an existing channel row as a scoped UPDATE. The model
+// stays the channel itself so BeforeSave runs against it (it derives
+// bot_identity and validates session_mode and locale); Updates never falls back
+// to an INSERT, so a row another request soft-deleted between the load and this
+// write is left untouched instead of being resurrected or updated as a
+// tombstone. A zero-row result therefore means the live row is gone, which is
+// reported as ErrRecordNotFound rather than success, so callers do not start an
+// adapter for a deleted channel. The statement carries the tenant scope and the
+// live-row scope (GORM adds deleted_at IS NULL for the soft-delete model).
 func (s *Service) saveChannel(channel *IMChannel) *gorm.DB {
+	omit := []string{"DeletedAt"}
 	if channel.Credentials.Undecryptable() {
-		return s.db.Omit("credentials", "bot_identity").Save(channel)
+		omit = append(omit, "credentials", "bot_identity")
 	}
-	return s.db.Save(channel)
+	result := s.db.Model(channel).
+		Where("tenant_id = ?", channel.TenantID).
+		Select("*").
+		Omit(omit...).
+		Updates(channel)
+	if result.Error == nil && result.RowsAffected == 0 {
+		result = s.db.Session(&gorm.Session{})
+		result.AddError(gorm.ErrRecordNotFound)
+	}
+	return result
 }
 
 // UpdateChannel updates a channel and restarts it if needed.
@@ -3498,7 +3517,7 @@ func (s *Service) UpdateChannel(channel *IMChannel) error {
 	if err := s.checkDuplicateBot(channel, channel.ID); err != nil {
 		return err
 	}
-	if err := s.saveChannel(channel).Save(channel).Error; err != nil {
+	if err := s.saveChannel(channel).Error; err != nil {
 		return err
 	}
 	// Restart channel: stop old, start new if enabled
@@ -3556,7 +3575,7 @@ func (s *Service) ToggleChannel(channelID string, tenantID uint64) (*IMChannel, 
 		return nil, err
 	}
 	ch.Enabled = !ch.Enabled
-	if err := s.saveChannel(&ch).Save(&ch).Error; err != nil {
+	if err := s.saveChannel(&ch).Error; err != nil {
 		return nil, err
 	}
 	if ch.Enabled {

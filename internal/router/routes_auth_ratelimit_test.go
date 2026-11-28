@@ -5,9 +5,12 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/stretchr/testify/require"
 
 	"github.com/gin-gonic/gin"
 
@@ -51,6 +54,15 @@ func postAsIP(r *gin.Engine, path, ip string) int {
 	return w.Code
 }
 
+func postAsIPFull(r *gin.Engine, path, ip string) *httptest.ResponseRecorder {
+	req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(`{}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.RemoteAddr = ip + ":4321"
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	return w
+}
+
 func TestLoginIsRateLimitedPerIP(t *testing.T) {
 	r := newAuthRateLimitRouter()
 	// The limiter is a process-wide singleton; use unique test-net IPs so
@@ -64,9 +76,20 @@ func TestLoginIsRateLimitedPerIP(t *testing.T) {
 			t.Fatalf("request %d was throttled too early", i+1)
 		}
 	}
-	if code := postAsIP(r, "/api/v1/auth/login", loginIP); code != http.StatusTooManyRequests {
-		t.Fatalf("login request 31 status = %d, want 429", code)
+	w := postAsIPFull(r, "/api/v1/auth/login", loginIP)
+	if w.Code != http.StatusTooManyRequests {
+		t.Fatalf("login request 31 status = %d, want 429", w.Code)
 	}
+	// The SPA's refresh retry waits on this header; a bare 429 would force a
+	// fixed guess. The budget window is 60s, so it must be within [1, 60].
+	retryAfter := w.Header().Get("Retry-After")
+	if retryAfter == "" {
+		t.Fatal("429 must carry Retry-After")
+	}
+	seconds, err := strconv.Atoi(retryAfter)
+	require.NoError(t, err)
+	require.GreaterOrEqual(t, seconds, 1)
+	require.LessOrEqual(t, seconds, 60)
 }
 
 // Refresh has its own, larger bucket. Sharing login's meant a busy NAT could
@@ -93,5 +116,23 @@ func TestRefreshHasItsOwnLargerBudget(t *testing.T) {
 		if code := postAsIP(r, "/api/v1/auth/refresh", ip); code == http.StatusTooManyRequests {
 			t.Fatalf("refresh request %d was throttled too early", i+2)
 		}
+	}
+}
+
+// Invitation-lookup is an unauthenticated surface reachable by anyone with a
+// token. Flooding it must not consume the login budget for the same address.
+func TestInvitationLookupDoesNotExhaustLoginBudget(t *testing.T) {
+	r := newAuthRateLimitRouter()
+	suffix := int(time.Now().UnixNano()%200) + 1
+	ip := fmt.Sprintf("192.0.2.%d", suffix)
+
+	for i := 0; i < 30; i++ {
+		_ = postAsIP(r, "/api/v1/auth/invitations/lookup", ip)
+	}
+	if code := postAsIP(r, "/api/v1/auth/login", ip); code == http.StatusTooManyRequests {
+		t.Fatal("exhausting the invitation bucket must not throttle login")
+	}
+	if code := postAsIP(r, "/api/v1/auth/invitations/lookup", ip); code != http.StatusTooManyRequests {
+		t.Fatalf("invitation lookup 31 status = %d, want 429", code)
 	}
 }

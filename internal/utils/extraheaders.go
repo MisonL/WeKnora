@@ -27,7 +27,8 @@ func IsReservedHeader(key string) bool {
 }
 
 // ApplyCustomHeaders 将用户自定义的 header 写入 http.Request。
-// 保留 header（Authorization、api-key、Content-Type 等）会被跳过以避免破坏鉴权/签名。
+// 保留 header（Authorization、api-key、Content-Type 等）会被跳过以避免破坏鉴权/签名；
+// 仍是密文（enc:v1: 前缀）的值也会被跳过，避免把密文当凭据发给上游。
 // 其它 header 会直接覆盖同名条目，允许用户替换默认值（例如 Accept）。
 func ApplyCustomHeaders(req *http.Request, headers map[string]string) {
 	if req == nil || len(headers) == 0 {
@@ -39,6 +40,9 @@ func ApplyCustomHeaders(req *http.Request, headers map[string]string) {
 			continue
 		}
 		if IsReservedHeader(name) {
+			continue
+		}
+		if strings.HasPrefix(v, EncPrefix) {
 			continue
 		}
 		req.Header.Set(name, v)

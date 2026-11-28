@@ -438,6 +438,8 @@ r.GET("/auth/oidc/callback", handler.OIDCRedirectCallback)    // 授权码回调
 
 企业门户可直接链接到 `/api/v1/auth/oidc/start`，后端返回 302 跳转 IdP，并根据请求 origin 构造回调地址。部署在反向代理后时，应正确传递外部 scheme/host，并在 IdP 登记对应回调地址。该接口不接受任意登录后跳转目标。
 
+`/auth/oidc/url` 的 `redirect_uri` 只接受本站同源绝对地址或站内相对路径：配置了 `frontend_base_url`（或环境变量 `FRONTEND_BASE_URL`）时与该 origin 比较；未配置时与本次请求自身的 origin（`Host` 与 `X-Forwarded-Proto`）比较。其它地址一律 400，避免把授权码导向攻击者控制的地址。
+
 #### 流程与安全设计 {#_5-2-流程与安全设计}
 
 `internal/application/service/user.go`：

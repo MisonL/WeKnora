@@ -33,6 +33,13 @@ type stubAuthTokenRepo struct {
 	// rotation that consumed the token between GetTokenByValue and the
 	// conditional update.
 	revokeIfActiveFails bool
+	// reuseMarked mirrors the persisted reuse marker.
+	reuseMarked bool
+	markCalls   int
+	markErr     error
+	// onCreate runs after each successful CreateToken, letting a test inject
+	// a replay loser into the window between the two token inserts.
+	onCreate func()
 }
 
 func (s *stubAuthTokenRepo) CreateToken(_ context.Context, token *types.AuthToken) error {
@@ -44,6 +51,9 @@ func (s *stubAuthTokenRepo) CreateToken(_ context.Context, token *types.AuthToke
 	}
 	if s.tokens != nil && token != nil {
 		s.tokens[token.Token] = token
+	}
+	if s.onCreate != nil {
+		s.onCreate()
 	}
 	return nil
 }
@@ -88,10 +98,24 @@ func (s *stubAuthTokenRepo) RevokeTokensByUserID(_ context.Context, userID strin
 	s.revokedUserIDs = append(s.revokedUserIDs, userID)
 	return nil
 }
+func (s *stubAuthTokenRepo) MarkRefreshTokenReuse(_ context.Context, _ string) error {
+	s.markCalls++
+	if s.markErr != nil {
+		return s.markErr
+	}
+	s.reuseMarked = true
+	return nil
+}
+func (s *stubAuthTokenRepo) RefreshTokenReuseMarked(context.Context, string) (bool, error) {
+	return s.reuseMarked, nil
+}
 
 type stubUserRepoForAuth struct {
 	users       map[string]*types.User
 	updateCalls int
+	// prefsErr, when set, fails UpdateUserPreferencesOnly after the password
+	// hash was already persisted.
+	prefsErr error
 }
 
 func (s *stubUserRepoForAuth) CreateUser(context.Context, *types.User) error { return nil }
@@ -137,6 +161,9 @@ func (s *stubUserRepoForAuth) UpdateUserPreferencesOnly(
 	_ context.Context, id string, prefs types.UserPreferences,
 ) error {
 	s.updateCalls++
+	if s.prefsErr != nil {
+		return s.prefsErr
+	}
 	if user := s.users[id]; user != nil {
 		user.Preferences = prefs
 	}
@@ -489,5 +516,35 @@ func TestValidateTokenRejectsDisabledAccount(t *testing.T) {
 	_, _, err := svc.ValidateToken(context.Background(), access)
 	if err == nil || err.Error() != "account is disabled" {
 		t.Fatalf("disabled account with unrevoked token: got %v", err)
+	}
+}
+
+// The password hash is written before the OIDC-only preference is cleared.
+// If that second write fails, the new password is already live; returning an
+// error would tell the user the rotation failed and their retry with the old
+// password would be rejected.
+func TestChangePasswordSucceedsWhenOnlyThePreferenceWriteFails(t *testing.T) {
+	ctx := context.Background()
+	tokenRepo := &stubAuthTokenRepo{tokens: map[string]*types.AuthToken{}}
+	svc := newAuthTestUserService(tokenRepo)
+	repo := svc.userRepo.(*stubUserRepoForAuth)
+	user := repo.users["user-1"]
+	hash, err := bcrypt.GenerateFromPassword([]byte("oldpass1"), bcrypt.MinCost)
+	if err != nil {
+		t.Fatalf("hash old password: %v", err)
+	}
+	user.PasswordHash = string(hash)
+	oidcOnly := true
+	user.Preferences = types.UserPreferences{OidcOnlyLogin: &oidcOnly}
+	repo.prefsErr = errors.New("preference write failed")
+
+	if err := svc.ChangePassword(ctx, "user-1", "oldpass1", "newpass2"); err != nil {
+		t.Fatalf("ChangePassword = %v, want success after the hash was persisted", err)
+	}
+	if err := bcrypt.CompareHashAndPassword([]byte(user.PasswordHash), []byte("newpass2")); err != nil {
+		t.Fatalf("stored hash does not match the new password: %v", err)
+	}
+	if len(tokenRepo.revokedUserIDs) != 1 || tokenRepo.revokedUserIDs[0] != "user-1" {
+		t.Fatalf("sessions revoked = %v, want [user-1]", tokenRepo.revokedUserIDs)
 	}
 }

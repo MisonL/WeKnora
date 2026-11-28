@@ -302,6 +302,21 @@ func (h *AuthHandler) Login(c *gin.Context) {
 	c.JSON(http.StatusOK, dto.NewAuthLoginResponse(response))
 }
 
+// requestOrigin derives the scheme://host the caller addressed. Host is set
+// by the browser (or the fronting proxy), not by page script, so a drive-by
+// cross-site request carries the deployment's own origin here. X-Forwarded-Proto
+// is read the same way the OIDC callback URL and cookie flags are derived.
+func requestOrigin(req *http.Request) string {
+	if req == nil || strings.TrimSpace(req.Host) == "" {
+		return ""
+	}
+	scheme := "http"
+	if req.TLS != nil || strings.EqualFold(req.Header.Get("X-Forwarded-Proto"), "https") {
+		scheme = "https"
+	}
+	return scheme + "://" + req.Host
+}
+
 // GetOIDCAuthorizationURL godoc
 // @Summary      获取OIDC授权地址
 // @Description  根据后端OIDC配置生成第三方登录跳转地址
@@ -323,8 +338,9 @@ func (h *AuthHandler) GetOIDCAuthorizationURL(c *gin.Context) {
 	}
 	// The value is signed into the OIDC state and later sent to the IdP
 	// as redirect_uri, so it must not be an open redirect: only the
-	// configured frontend origin or a site-relative path is accepted.
-	if err := validateOIDCRedirectURI(h.configInfo, redirectURI); err != nil {
+	// configured frontend origin (or, if unset, the origin of this very
+	// request) or a site-relative path is accepted.
+	if err := validateOIDCRedirectURI(h.configInfo, c.Request, redirectURI); err != nil {
 		logger.Warnf(ctx, "Rejected OIDC redirect_uri %q: %v", redirectURI, err)
 		appErr := errors.NewValidationError("redirect_uri is not allowed").WithDetails(err.Error())
 		c.Error(appErr)
@@ -352,7 +368,7 @@ func (h *AuthHandler) GetOIDCAuthorizationURL(c *gin.Context) {
 // path ("/...", but not "//host" which browsers treat as another origin).
 // Anything else would turn /auth/oidc/url into an open-redirect helper
 // and feed an attacker-chosen redirect_uri to the IdP.
-func validateOIDCRedirectURI(cfg *config.Config, raw string) error {
+func validateOIDCRedirectURI(cfg *config.Config, req *http.Request, raw string) error {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
 		return stderrors.New("redirect_uri is required")
@@ -372,19 +388,17 @@ func validateOIDCRedirectURI(cfg *config.Config, raw string) error {
 
 	base := frontendBaseURLFor(cfg)
 	if base == "" {
-		// Without a configured origin there is nothing to compare against. The
-		// SPA always submits an absolute URL built from window.location.origin,
-		// so refusing here would break OIDC login on every deployment that has
-		// not set FRONTEND_BASE_URL (it was optional before this check). The
-		// IdP's own redirect-URI allow-list is the authoritative gate for an
-		// absolute URL in that case; the relative-path checks above still
-		// apply, and the non-http scheme below is still refused.
-		switch strings.ToLower(target.Scheme) {
-		case "http", "https":
-			return nil
-		default:
-			return stderrors.New("redirect_uri must be an http or https URL")
-		}
+		// No configured origin to compare against: fall back to the origin of
+		// this very request. A browser sets Host from the URL it is talking to,
+		// so a drive-by /auth/oidc?url?redirect_uri=https://evil cannot make
+		// the comparison pass; only a caller that already controls the Host
+		// header of its own request can, and that caller owns its session.
+		// This keeps the SPA's absolute redirect_uri working on deployments
+		// that never set FRONTEND_BASE_URL (refusing it broke OIDC login).
+		base = requestOrigin(req)
+	}
+	if base == "" {
+		return stderrors.New("redirect_uri must be a site-relative path when no frontend origin can be determined")
 	}
 	baseURL, err := url.Parse(base)
 	if err != nil || baseURL.Host == "" {
@@ -452,11 +466,7 @@ func oidcCallbackURL(c *gin.Context, cfg *config.Config) string {
 	if base := frontendBaseURLFor(cfg); base != "" {
 		return base + "/api/v1/auth/oidc/callback"
 	}
-	scheme := "http"
-	if c.Request.TLS != nil || strings.EqualFold(c.GetHeader("X-Forwarded-Proto"), "https") {
-		scheme = "https"
-	}
-	return scheme + "://" + c.Request.Host + "/api/v1/auth/oidc/callback"
+	return requestOrigin(c.Request) + "/api/v1/auth/oidc/callback"
 }
 
 // OIDCStart godoc

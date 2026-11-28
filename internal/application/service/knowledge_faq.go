@@ -5,6 +5,7 @@ import (
 	"crypto/md5"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -1378,15 +1379,50 @@ func (s *knowledgeService) DeleteFAQEntries(ctx context.Context,
 		chunksToRemove = append(chunksToRemove, chunk)
 	}
 	// All entries and parent documents are authorized before any deletion.
+	// Whatever was soft-deleted before a failure still needs its vectors
+	// removed, so the deletion collects what it reached instead of returning
+	// at the first error: the request retry cannot see those rows any more.
+	deletedByKnowledge := make(map[string][]*types.Chunk, len(groups))
+	var deleteErr error
 	for _, chunk := range chunksToRemove {
 		if err := s.chunkService.DeleteChunk(ctx, chunk.ID); err != nil {
-			return err
+			deleteErr = err
+			break
+		}
+		deletedByKnowledge[chunk.KnowledgeID] = append(deletedByKnowledge[chunk.KnowledgeID], chunk)
+	}
+	var cleanupErr error
+	orphaned := make([]string, 0)
+	for knowledgeID, chunks := range deletedByKnowledge {
+		if err := s.deleteFAQChunkVectors(ctx, kb, knowledges[knowledgeID], chunks); err != nil {
+			cleanupErr = errors.Join(cleanupErr, err)
+			for _, chunk := range chunks {
+				orphaned = append(orphaned, chunk.ID)
+			}
 		}
 	}
-	for id, chunks := range groups {
-		if err := s.deleteFAQChunkVectors(ctx, kb, knowledges[id], chunks); err != nil {
-			return err
+	if len(orphaned) > 0 {
+		// The rows are already soft-deleted, so the request retry can no
+		// longer see them; the durable task is the only path left that can
+		// remove the vectors and settle their storage refund. It is queued once
+		// for every group that failed, not just the first.
+		s.enqueueFAQIndexDeleteFallback(ctx, tenantID, kb, orphaned, true, 0)
+	}
+	if deleteErr != nil {
+		// A refused write (permission, state conflict) is an AppError the HTTP
+		// layer answers with its own status; errors.Join would hide it behind a
+		// generic 500. The cleanup failure is logged and the first error stands.
+		var appErr *werrors.AppError
+		if errors.As(deleteErr, &appErr) {
+			if cleanupErr != nil {
+				logger.Errorf(ctx, "FAQ delete: %d chunk(s) could not have their vectors cleaned up: %v",
+					len(orphaned), cleanupErr)
+			}
+			return deleteErr
 		}
+	}
+	if deleteErr != nil || cleanupErr != nil {
+		return errors.Join(deleteErr, cleanupErr)
 	}
 
 	details := map[string]any{"count": len(chunksToRemove), "source_type": "faq"}
@@ -2040,8 +2076,10 @@ func buildFAQIndexContent(meta *types.FAQChunkMetadata, mode types.FAQIndexMode)
 	return builder.String()
 }
 
-// buildFAQIndexInfoList 构建FAQ索引信息列表，支持分别索引模式
-func (s *knowledgeService) buildFAQIndexInfoList(
+// buildFAQIndexInfoList 构建FAQ索引信息列表，支持分别索引模式。
+// It is a pure function of (kb, chunk): the vector-refund paths call it on rows
+// already read back from the database, outside any knowledgeService.
+func buildFAQIndexInfoList(
 	ctx context.Context,
 	kb *types.KnowledgeBase,
 	chunk *types.Chunk,

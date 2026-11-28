@@ -597,6 +597,9 @@ const persistLoginResponse = async (response: any, skipRedirect = false) => {
   router.replace(authStore.hasValidTenant ? '/platform/knowledge-bases' : '/onboarding/workspace')
 }
 
+// The redirect URI must be absolute for the IdP, and the backend validates it
+// against this deployment's origin (FRONTEND_BASE_URL, or the request's own
+// Host when unset), so an attacker-chosen callback is refused.
 const getBackendOIDCRedirectURI = () => `${window.location.origin}${getApiBaseUrl()}/api/v1/auth/oidc/callback`
 
 const loadOIDCConfig = async () => {

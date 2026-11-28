@@ -53,7 +53,7 @@ func (r *customAgentRepository) ListAgentsByTenantID(ctx context.Context, tenant
 
 // UpdateAgent updates an agent
 func (r *customAgentRepository) UpdateAgent(ctx context.Context, agent *types.CustomAgent) error {
-	return r.db.WithContext(ctx).Save(agent).Error
+	return r.db.WithContext(ctx).Omit(omitSoftDeletedOnUpdate...).Save(agent).Error
 }
 
 // DeleteAgent deletes an agent (soft delete)

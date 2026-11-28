@@ -346,7 +346,7 @@ func (s *knowledgeService) failKnowledgeAtEmbedding(
 	knowledge.ParseStatus = types.ParseStatusFailed
 	knowledge.ErrorMessage = fmt.Sprintf("%s: %v", what, cause)
 	knowledge.UpdatedAt = time.Now()
-	if err := s.updateKnowledgeUnlessSourceReplaced(ctx, knowledge); err != nil {
+	if _, err := s.updateKnowledgeUnlessSourceReplaced(ctx, knowledge); err != nil {
 		logger.Errorf(ctx, "failed to persist %q for %s: %v", what, knowledge.ID, err)
 		return fmt.Errorf("persist %s: %w", what, err)
 	}
@@ -901,8 +901,31 @@ func (s *knowledgeService) processChunks(ctx context.Context,
 		now,
 	)
 
-	if err := s.updateKnowledgeUnlessSourceReplaced(ctx, knowledge); err != nil {
-		logger.GetLogger(ctx).WithField("error", err).Errorf("processChunks update knowledge failed")
+	persisted, saveErr := s.updateKnowledgeUnlessSourceReplaced(ctx, knowledge)
+	if saveErr != nil {
+		logger.GetLogger(ctx).WithField("error", saveErr).Errorf("processChunks update knowledge failed")
+	}
+	ledgerRecorded := false
+	if persisted {
+		// The full-row save does not write the ledger; record the bytes this
+		// indexing attempt billed as its own column write. A skipped save means
+		// the row belongs to a replacement, which re-bills the content itself.
+		ledgerErr := s.repo.SetKnowledgeStorageSize(ctx, knowledge.TenantID, knowledge.ID, totalStorageSize)
+		if ledgerErr != nil {
+			// The text vectors are already in the index. Completing the parse
+			// without the ledger would leave bytes that no refund path can ever
+			// reach (the bulk refunds read the ledger), so fail the attempt and
+			// let Asynq retry it instead.
+			return fmt.Errorf("failed to record knowledge storage ledger: %w", ledgerErr)
+		}
+		ledgerRecorded = true
+	}
+	if !persisted {
+		// The source was replaced while this attempt ran. The row (and its
+		// multimodal counters) belongs to the replacement's attempt, which
+		// billed and enqueued its own work; fanning out image subtasks from
+		// this stale snapshot would overwrite that attempt's counters.
+		return nil
 	}
 
 	// Enqueue multimodal tasks for images (async, non-blocking)
@@ -929,10 +952,21 @@ func (s *knowledgeService) processChunks(ctx context.Context,
 		}
 	}
 
-	// Update tenant's storage usage
-	tenantInfo.StorageUsed += totalStorageSize
-	if err := s.tenantRepo.AdjustStorageUsed(ctx, tenantInfo.ID, totalStorageSize); err != nil {
-		logger.GetLogger(ctx).WithField("error", err).Errorf("processChunks update tenant storage used failed")
+	// Update tenant's storage usage. Only when this attempt actually recorded
+	// the bytes on the knowledge row: a skipped save (the row belongs to a
+	// replacement that bills itself) or a failed ledger write must not charge
+	// the meter for bytes no ledger can ever refund, which would over-bill the
+	// workspace with no path back.
+	if persisted && ledgerRecorded {
+		tenantInfo.StorageUsed += totalStorageSize
+		if err := s.tenantRepo.AdjustStorageUsed(ctx, tenantInfo.ID, totalStorageSize); err != nil {
+			logger.GetLogger(ctx).WithField("error", err).Errorf("processChunks update tenant storage used failed")
+		}
+	} else if totalStorageSize > 0 {
+		logger.GetLogger(ctx).Warnf(
+			"processChunks: %d indexed bytes were not recorded on knowledge %s (save skipped or ledger write failed); tenant meter left unchanged",
+			totalStorageSize, knowledge.ID,
+		)
 	}
 	logger.GetLogger(ctx).Infof("processChunks successfully")
 	return nil
@@ -4069,7 +4103,7 @@ func (s *knowledgeService) ProcessDocument(ctx context.Context, t *asynq.Task) e
 		return nil
 	}
 	markKnowledgeProcessing(knowledge, time.Now())
-	if err := s.updateKnowledgeUnlessSourceReplaced(ctx, knowledge); err != nil {
+	if _, err := s.updateKnowledgeUnlessSourceReplaced(ctx, knowledge); err != nil {
 		logger.Errorf(ctx, "failed to update knowledge status to processing: %v", err)
 		return fmt.Errorf("mark knowledge %s processing: %w", knowledge.ID, err)
 	}
@@ -4370,7 +4404,7 @@ func (s *knowledgeService) ProcessDocument(ctx context.Context, t *asynq.Task) e
 		knowledge.UpdatedAt = time.Now()
 		s.beginStage(ctx, knowledge.ID, types.StageChunking, nil)
 		s.failStage(ctx, knowledge.ID, types.StageChunking, werrors.ErrCodeChunkingFailed, message, nil)
-		if err := s.updateKnowledgeUnlessSourceReplaced(ctx, knowledge); err != nil {
+		if _, err := s.updateKnowledgeUnlessSourceReplaced(ctx, knowledge); err != nil {
 			return fmt.Errorf("%w: persist inline image processing failure: %v", asynq.SkipRetry, err)
 		}
 		return fmt.Errorf("%s: %w", message, asynq.SkipRetry)
@@ -4623,7 +4657,7 @@ func (s *knowledgeService) convert(
 		knowledge.ParseStatus = "failed"
 		knowledge.ErrorMessage = result.Error
 		knowledge.UpdatedAt = time.Now()
-		if err := s.updateKnowledgeUnlessSourceReplaced(ctx, knowledge); err != nil {
+		if _, err := s.updateKnowledgeUnlessSourceReplaced(ctx, knowledge); err != nil {
 			logger.Errorf(ctx, "failed to persist parser error for %s: %v", knowledge.ID, err)
 		}
 		s.failStage(ctx, knowledge.ID, types.StageDocReader,
@@ -4735,7 +4769,7 @@ func (s *knowledgeService) failKnowledge(
 		knowledge.ParseStatus = "failed"
 		knowledge.ErrorMessage = errMsg
 		knowledge.UpdatedAt = time.Now()
-		if err := s.updateKnowledgeUnlessSourceReplaced(ctx, knowledge); err != nil {
+		if _, err := s.updateKnowledgeUnlessSourceReplaced(ctx, knowledge); err != nil {
 			logger.Errorf(ctx, "failed to persist knowledge failure for %s: %v", knowledge.ID, err)
 		}
 	}

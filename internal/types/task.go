@@ -81,7 +81,8 @@ var queueDefinitions = []QueueDefinition{
 	{Name: QueueMemory, Pool: WorkerPoolEnrichment, Weight: 1, SharedWeight: 1, TaskTypes: []string{TypeMemoryExtract}},
 	{Name: QueueSync, Pool: WorkerPoolMaintenance, Weight: 2, TaskTypes: []string{TypeDataSourceSync}},
 	{Name: QueueMaintenance, Pool: WorkerPoolMaintenance, Weight: 1, TaskTypes: []string{
-		TypeFAQImport, TypeKBClone, TypeIndexDelete, TypeIndexDeleteIfDeleted, TypeKBDelete,
+		TypeFAQImport, TypeKBClone, TypeIndexDelete, TypeIndexDeleteIfDeleted,
+		TypeIndexDeleteIfDeletedLegacy, TypeKBDelete,
 		TypeKnowledgeListDelete, TypeKnowledgeListReparse, TypeKnowledgeMove,
 	}},
 	{Name: QueueWiki, Pool: WorkerPoolWiki, Weight: 1, TaskTypes: []string{TypeWikiIngest, TypeWikiFinalize}},
@@ -240,25 +241,38 @@ const (
 	TypeKBClone            = "kb:clone"            // 知识库复制任务
 	TypeIndexDelete        = "index:delete"        // 索引删除任务
 	// TypeIndexDeleteIfDeleted is the cleanup variant of index:delete: it
-	// only removes vectors whose chunk row is already soft-deleted. It has its
-	// own type so a producer can hand over ids before their row delete without
-	// a consumer that predates this release (which would ignore the flag and
-	// strip a still-live row's vectors) ever seeing the task.
-	TypeIndexDeleteIfDeleted     = "index:delete_if_deleted"
-	TypeKBDelete                 = "kb:delete"                  // 知识库删除任务
-	TypeKnowledgeListDelete      = "knowledge:list_delete"      // 批量删除知识任务
-	TypeKnowledgeListReparse     = "knowledge:list_reparse"     // 批量重解析知识任务
-	TypeKnowledgeMove            = "knowledge:move"             // 知识移动任务
-	TypeDataTableSummary         = "datatable:summary"          // 表格摘要任务
-	TypeImageMultimodal          = "image:multimodal"           // 图片多模态处理任务（OCR + VLM Caption）
-	TypeKnowledgePostProcess     = "knowledge:post_process"     // 知识后处理任务（统一调度）
-	TypeKnowledgeAutoTag         = "knowledge:auto_tag"         // 文档自动关联知识库已有标签
-	TypeKnowledgeBaseProfile     = "kb:profile"                 // 知识库描述（画像）生成任务
-	TypeManualProcess            = "manual:process"             // 手工知识更新任务（cleanup + 重新索引）
-	TypeDataSourceSync           = "datasource:sync"            // 数据源同步任务
-	TypeWikiIngest               = "wiki:ingest"                // Wiki 页面同步任务
-	TypeWikiFinalize             = "wiki:finalize"              // Wiki KB 级收尾任务（防抖：索引重建/死链清理/交叉链接）
-	TypeTemporaryDocumentProcess = "temporary_document:process" // 会话临时文档解析任务
+	// only removes vectors whose chunk row is already soft-deleted. Its type
+	// shares no prefix with TypeIndexDelete on purpose: asynq's ServeMux
+	// dispatches by longest prefix (servemux.go match(): the first
+	// HasPrefix-matching pattern wins), so "index:delete_*" would also be
+	// claimed by a consumer predating this release, which ignores the
+	// payload's OnlyIfDeleted flag and would strip the vectors of rows the
+	// task deliberately kept. "faq_index:delete_*" matches no pattern an
+	// older release registered, so an old consumer has no handler and the
+	// task is retried rather than mis-executed.
+	TypeIndexDeleteIfDeleted = "faq_index:delete_if_deleted"
+	// TypeIndexDeleteIfDeletedLegacy is the name releases before r26 used for
+	// TypeIndexDeleteIfDeleted. Tasks of that type sit in the queue for up to
+	// the fallback delay (10 min) plus their retry budget, so an upgrade must
+	// keep draining them — and dispatching them here (rather than to the
+	// "index:delete" prefix) is safe because this handler honours the
+	// payload's OnlyIfDeleted flag. Remove one release after every deployment
+	// runs r26.
+	TypeIndexDeleteIfDeletedLegacy = "index:delete_if_deleted"
+	TypeKBDelete                   = "kb:delete"                  // 知识库删除任务
+	TypeKnowledgeListDelete        = "knowledge:list_delete"      // 批量删除知识任务
+	TypeKnowledgeListReparse       = "knowledge:list_reparse"     // 批量重解析知识任务
+	TypeKnowledgeMove              = "knowledge:move"             // 知识移动任务
+	TypeDataTableSummary           = "datatable:summary"          // 表格摘要任务
+	TypeImageMultimodal            = "image:multimodal"           // 图片多模态处理任务（OCR + VLM Caption）
+	TypeKnowledgePostProcess       = "knowledge:post_process"     // 知识后处理任务（统一调度）
+	TypeKnowledgeAutoTag           = "knowledge:auto_tag"         // 文档自动关联知识库已有标签
+	TypeKnowledgeBaseProfile       = "kb:profile"                 // 知识库描述（画像）生成任务
+	TypeManualProcess              = "manual:process"             // 手工知识更新任务（cleanup + 重新索引）
+	TypeDataSourceSync             = "datasource:sync"            // 数据源同步任务
+	TypeWikiIngest                 = "wiki:ingest"                // Wiki 页面同步任务
+	TypeWikiFinalize               = "wiki:finalize"              // Wiki KB 级收尾任务（防抖：索引重建/死链清理/交叉链接）
+	TypeTemporaryDocumentProcess   = "temporary_document:process" // 会话临时文档解析任务
 	// TypeMemoryExtract 长期记忆抽取任务（会话轮次防抖后异步执行）
 	TypeMemoryExtract = "memory:extract"
 )
@@ -445,6 +459,12 @@ type IndexDeletePayload struct {
 	// task is queued either way, and only the rows the delete actually reached
 	// are touched. Set by producers whose ids are expected to be dead.
 	OnlyIfDeleted bool `json:"only_if_deleted,omitempty"`
+	// RefundStorage asks the worker to return the storage of every chunk whose
+	// vectors it removed to the storage ledgers. Only choose it for a base
+	// whose vectors are one-to-one with their chunk row, because the worker
+	// sizes the refund from that row; the worker additionally requires
+	// OnlyIfDeleted, so it never refunds a vector whose row is still live.
+	RefundStorage bool `json:"refund_storage,omitempty"`
 }
 
 // KBDeletePayload represents the knowledge base delete task payload
@@ -467,6 +487,14 @@ type KnowledgeListDeletePayload struct {
 	KnowledgeIDs    []string      `json:"knowledge_ids"`
 	Initiator       TaskInitiator `json:"initiator,omitempty"`
 	KnowledgeBaseID string        `json:"knowledge_base_id,omitempty"`
+	// SettleRefundOnRetry lets the task settle the payload ids after the
+	// delete. That covers rows an earlier attempt of this same task already
+	// soft-deleted but never refunded (a retry cannot plan tombstones). It is
+	// set only by releases whose producer and worker agree on the new ledger
+	// semantics: in a mixed-version window an older worker refunds without
+	// zeroing the ledger, so re-settling its tombstone would pay twice and the
+	// row cannot tell the two cases apart.
+	SettleRefundOnRetry bool `json:"settle_refund_on_retry,omitempty"`
 }
 
 // KnowledgeListReparsePayload represents the batch knowledge reparse task payload

@@ -33,6 +33,14 @@ func (r failingCleanupChunkRepo) DeleteChunksByKnowledgeID(context.Context, uint
 	return r.err
 }
 
+// The cleanup settles the storage refund first; this fake fails the chunk
+// delete instead, so the settlement reports nothing refunded.
+func (failingCleanupChunkRepo) SettleBulkKnowledgeRefunds(
+	context.Context, uint64, []string,
+) (*types.VectorRefundSettlement, error) {
+	return &types.VectorRefundSettlement{PerKnowledge: map[string]int64{}}, nil
+}
+
 // newReparseHarness reuses the replace-file harness (single-row repo, event
 // log, recording inspector and enqueuer) with a tracker and a wiki pending
 // repo that write into the same event log.

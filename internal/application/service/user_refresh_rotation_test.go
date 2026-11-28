@@ -76,6 +76,24 @@ func TestRefreshTokenReuseRevokesAllSessions(t *testing.T) {
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "reuse")
 	require.Equal(t, []string{"user-1"}, tokenRepo.revokedUserIDs)
+	require.Equal(t, 1, tokenRepo.markCalls, "the replay must be marked before the bulk revoke")
+}
+
+// The bulk revoke can commit before the winning rotation has inserted its new
+// token rows, in which case it cannot revoke them. The winner must re-read the
+// reuse mark after minting and tear its own session down; without that check a
+// stolen token raced against the legitimate client keeps a live session.
+func TestRefreshTokenRevokesTheMintedPairWhenReplayIsMarkedMidRotation(t *testing.T) {
+	ctx := context.Background()
+	svc, tokenRepo, _, refresh := activeRefreshFixture(t)
+	tokenRepo.onCreate = func() { tokenRepo.reuseMarked = true }
+
+	access, fresh, err := svc.RefreshToken(ctx, refresh)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "reuse")
+	require.Empty(t, access)
+	require.Empty(t, fresh)
+	require.Contains(t, tokenRepo.revokedUserIDs, "user-1")
 }
 
 func TestValidateTokenRejectsMissingExpiration(t *testing.T) {

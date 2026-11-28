@@ -627,6 +627,33 @@ func (s *knowledgeService) executeKnowledgeDelete(plan *knowledgeDeletePlan, sin
 			logger.Warnf(ctx, "Failed to delete tag relations for knowledge %s: %v", knowledgeID, err)
 		}
 	}
+	// Refund BEFORE the knowledge rows are soft-deleted. The settlement reads
+	// each knowledge's CURRENT ledger (the plan snapshot is stale if a
+	// per-chunk settlement won the race) and claims the chunk rows just
+	// deleted above, so the index-delete workers cannot pay the same bytes
+	// again. Running it while the rows are still visible also makes the refund
+	// retryable: a retry of a list-delete task cannot plan rows that are
+	// already tombstones, so a refund left unpaid here would never be settled.
+	// The gate is not the plan snapshot: a document can have billed bytes the
+	// snapshot does not show (an FAQ index that finished after the plan), and
+	// the id list is what decides.
+	if len(ids) > 0 {
+		settlement, err := s.chunkRepo.SettleBulkKnowledgeRefunds(ctx, tenantInfo.ID, ids)
+		if err != nil {
+			// The transaction rolled back, so the claim was undone too: the bytes
+			// stay billed and a retry can still refund them. Do not delete the
+			// knowledge rows on top of an unpaid refund.
+			logger.GetLogger(ctx).WithField("error", err).Errorf("DeleteKnowledge bulk storage refund failed")
+			return err
+		}
+		tenantInfo.StorageUsed -= settlement.Total
+		if tenantInfo.StorageUsed < 0 {
+			tenantInfo.StorageUsed = 0
+		}
+		if settlement.Total > 0 {
+			logger.GetLogger(ctx).Infof("DeleteKnowledge refunded %d bytes across %d documents", settlement.Total, len(ids))
+		}
+	}
 	// 6. Delete the knowledge rows FIRST, then drop their physical files. See
 	// Deferring file removal until the rows are
 	// gone avoids "file missing but row present" zombies that break reparse /
@@ -638,7 +665,6 @@ func (s *knowledgeService) executeKnowledgeDelete(plan *knowledgeDeletePlan, sin
 		}
 	}
 
-	storageAdjust := int64(0)
 	for _, knowledge := range knowledgeList {
 		if knowledge.FilePath != "" {
 			fSvc := kbFileServices[knowledge.KnowledgeBaseID]
@@ -646,7 +672,6 @@ func (s *knowledgeService) executeKnowledgeDelete(plan *knowledgeDeletePlan, sin
 				logger.GetLogger(ctx).WithField("error", err).Errorf("DeleteKnowledge delete file failed")
 			}
 		}
-		storageAdjust -= knowledge.StorageSize
 	}
 	// Delete extracted images per KB
 	for kbID, urls := range kbImageURLs {
@@ -656,10 +681,6 @@ func (s *knowledgeService) executeKnowledgeDelete(plan *knowledgeDeletePlan, sin
 			continue
 		}
 		deleteExtractedImages(ctx, fSvc, knowledgeResourceOwners(s.resourceCatalog, kbKnowledgeIDs[kbID]...), tenantInfo.ID, urls)
-	}
-	// TenantInfo can be shared by concurrent cleanup branches; update only storage accounting in the repository.
-	if err := s.tenantRepo.AdjustStorageUsed(ctx, tenantInfo.ID, storageAdjust); err != nil {
-		logger.GetLogger(ctx).WithField("error", err).Errorf("DeleteKnowledge update tenant storage used failed")
 	}
 	byKB := make(map[string][]*types.Knowledge)
 	for i := range knowledgeList {
@@ -698,6 +719,9 @@ func (s *knowledgeService) cleanupKnowledgeResources(ctx context.Context, knowle
 	logger.GetLogger(ctx).Infof("Cleaning knowledge resources before manual update, knowledge ID: %s", knowledge.ID)
 
 	var cleanupErr error
+	// False once a step that owns the vectors fails: the vectors (and the
+	// bytes they occupy) are still there, so the refund must not run.
+	vectorsRemoved := true
 
 	if knowledge.ParseStatus == types.ManualKnowledgeStatusDraft && knowledge.StorageSize == 0 {
 		// Draft without indexed data, skip cleanup.
@@ -715,15 +739,18 @@ func (s *knowledgeService) cleanupKnowledgeResources(ctx context.Context, knowle
 		if err != nil {
 			logger.GetLogger(ctx).WithField("error", err).Error("Failed to init retrieve engine during cleanup")
 			cleanupErr = errors.Join(cleanupErr, err)
+			vectorsRemoved = false
 		} else {
 			embeddingModel, modelErr := s.modelService.GetEmbeddingModel(ctx, knowledge.EmbeddingModelID)
 			if modelErr != nil {
 				logger.GetLogger(ctx).WithField("error", modelErr).Error("Failed to get embedding model during cleanup")
 				cleanupErr = errors.Join(cleanupErr, modelErr)
+				vectorsRemoved = false
 			} else {
 				if err := retrieveEngine.DeleteByKnowledgeIDList(ctx, []string{knowledge.ID}, embeddingModel.GetDimensions(), knowledge.Type); err != nil {
 					logger.GetLogger(ctx).WithField("error", err).Error("Failed to delete manual knowledge index")
 					cleanupErr = errors.Join(cleanupErr, err)
+					vectorsRemoved = false
 				}
 			}
 		}
@@ -766,16 +793,28 @@ func (s *knowledgeService) cleanupKnowledgeResources(ctx context.Context, knowle
 		cleanupErr = errors.Join(cleanupErr, err)
 	}
 
-	if knowledge.StorageSize > 0 {
-		tenantInfo.StorageUsed -= knowledge.StorageSize
-		if tenantInfo.StorageUsed < 0 {
-			tenantInfo.StorageUsed = 0
-		}
-		if err := s.tenantRepo.AdjustStorageUsed(ctx, tenantInfo.ID, -knowledge.StorageSize); err != nil {
-			logger.GetLogger(ctx).WithField("error", err).Error("Failed to adjust storage usage during manual cleanup")
+	if vectorsRemoved {
+		// Always settle, not only when the snapshot shows bytes: the live
+		// ledger is the authority, and a document whose snapshot predates a
+		// refund or a re-index would otherwise skip its own refund. A failed
+		// vector delete leaves the bytes in place, so it is not refunded: the
+		// caller aborts on the joined error and a retry can refund later.
+		// One transaction claims the chunks just soft-deleted above and returns
+		// the knowledge's live ledger to the meter; a failure rolls both back and
+		// surfaces through cleanupErr. The re-parse that follows re-bills the new
+		// body, so a refund that could not be made must fail this cleanup rather
+		// than silently leave the old bytes billed.
+		settlement, err := s.chunkRepo.SettleBulkKnowledgeRefunds(ctx, tenantInfo.ID, []string{knowledge.ID})
+		if err != nil {
+			logger.GetLogger(ctx).WithField("error", err).Error("Failed to refund storage during manual cleanup")
 			cleanupErr = errors.Join(cleanupErr, err)
+		} else {
+			tenantInfo.StorageUsed -= settlement.Total
+			if tenantInfo.StorageUsed < 0 {
+				tenantInfo.StorageUsed = 0
+			}
+			knowledge.StorageSize = 0
 		}
-		knowledge.StorageSize = 0
 	}
 
 	return cleanupErr
@@ -814,6 +853,15 @@ func (s *knowledgeService) ProcessKnowledgeListDelete(ctx context.Context, t *as
 			return err
 		}
 		if len(rows) == 0 {
+			// Every row is a tombstone: no scope to reconstruct and nothing to
+			// delete. A marked payload still settles whatever refund an earlier
+			// attempt of this task left unpaid.
+			if payload.SettleRefundOnRetry {
+				if _, err := s.chunkRepo.SettleBulkKnowledgeRefunds(ctx, payload.TenantID, ids); err != nil {
+					logger.Errorf(ctx, "Delete task: storage refund for already-deleted rows failed: %v", err)
+					return err
+				}
+			}
 			return nil
 		}
 		for _, row := range rows {
@@ -835,6 +883,21 @@ func (s *knowledgeService) ProcessKnowledgeListDelete(ctx context.Context, t *as
 			return fmt.Errorf("invalid delete task scope: %v: %w", err, asynq.SkipRetry)
 		}
 		return err
+	}
+	// A retry of this task cannot plan rows an earlier attempt already
+	// soft-deleted, so its own settlement could never pay those ledgers; settle
+	// the payload ids once more at task level. Bytes the first pass already
+	// refunded are not paid twice: the settlement reads the live ledger and a
+	// zero ledger pays nothing.
+	if payload.SettleRefundOnRetry {
+		// Only payloads whose producer and worker share the new ledger
+		// semantics re-settle here: an older worker refunds a tombstone without
+		// zeroing its ledger, so re-settling its redelivered task would pay the
+		// same bytes twice, and the row cannot tell the two cases apart.
+		if _, err := s.chunkRepo.SettleBulkKnowledgeRefunds(ctx, payload.TenantID, ids); err != nil {
+			logger.Errorf(ctx, "Delete task: storage refund for already-deleted rows failed: %v", err)
+			return err
+		}
 	}
 
 	logger.Infof(ctx, "Successfully deleted %d knowledge items", len(payload.KnowledgeIDs))

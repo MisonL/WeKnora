@@ -472,3 +472,43 @@ func TestTruncatedPreviewStillMasksCredentialContainers(t *testing.T) {
 		t.Fatalf("credential leaked through the truncated preview: %s", got)
 	}
 }
+
+// MCP payloads carry credentials in two containers that are not named
+// "credentials" or "headers": auth_config.custom_headers (model/MCP custom
+// headers) and env_vars (stdio MCP process environment). Both are whole-value
+// containers and must be masked in the structured path and in truncated
+// previews alike.
+func TestSanitizeBodyMasksMCPCredentialContainers(t *testing.T) {
+	body := `{"auth_config":{"custom_headers":{"X-Api-Key":"placeholder-header-secret"}},` +
+		`"env_vars":{"SERVICE_TOKEN":"placeholder-env-secret"},"name":"visible"}`
+	got := sanitizeBody(body)
+	for _, secret := range []string{"placeholder-header-secret", "placeholder-env-secret"} {
+		if strings.Contains(got, secret) {
+			t.Fatalf("%s leaked: %s", secret, got)
+		}
+	}
+	if !strings.Contains(got, `"name":"visible"`) {
+		t.Fatalf("ordinary fields must survive redaction: %s", got)
+	}
+
+	truncated := `{"custom_headers":{"X-Api-Key":"placeholder-header-secret"},` +
+		`"padding":"` + strings.Repeat("y", 400)
+	got = sanitizeBody(truncated)
+	if strings.Contains(got, "placeholder-header-secret") {
+		t.Fatalf("custom header leaked through the truncated preview: %s", got)
+	}
+}
+
+// Cookie is a standard credential carrier (session id, CSRF token). Payloads
+// that echo one must not leave it in the access log.
+func TestSanitizeBodyMasksCookieField(t *testing.T) {
+	for _, body := range []string{
+		`{"cookie":"session=synthetic_cookie_secret"}`,
+		`{"Cookie":"session=synthetic_cookie_secret"}`,
+	} {
+		got := sanitizeBody(body)
+		if strings.Contains(got, "synthetic_cookie_secret") {
+			t.Fatalf("cookie leaked: %s", got)
+		}
+	}
+}

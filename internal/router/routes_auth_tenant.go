@@ -238,9 +238,10 @@ func RegisterAuthRoutes(r *gin.RouterGroup, handler *handler.AuthHandler, g *rba
 	r.POST("/auth/register-by-invite", publicAuthRL, handler.RegisterByInvite)
 	r.POST("/auth/invitations/lookup", publicAuthRL, handler.LookupInvitationByToken)
 	// /auth/login accepts a credential guess from an unauthenticated caller
-	// and is the classic password-spraying target; it shares the per-IP
-	// budget with the share-link surfaces above.
-	r.POST("/auth/login", publicAuthRL, handler.Login)
+	// and is the classic password-spraying target. It has the same 30/min
+	// per-IP budget but an independent bucket: a flood of cheap invitation
+	// lookups must not lock legitimate users out of login.
+	r.POST("/auth/login", middleware.LoginRateLimit(), handler.Login)
 	r.POST("/auth/auto-setup", handler.AutoSetup)
 	r.GET("/auth/config", handler.GetAuthConfig)
 	r.POST("/auth/switch-tenant", handler.SwitchTenant)

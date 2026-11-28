@@ -938,24 +938,19 @@ func (s *userService) ChangePassword(ctx context.Context, userID, oldPassword, n
 	// undercut the reason this rotation revokes anything.
 	if clearOidcOnly {
 		if err := s.userRepo.UpdateUserPreferencesOnly(ctx, userID, user.Preferences); err != nil {
-			s.revokeSessionsAfterPasswordChange(ctx, userID)
-			return err
+			// The credential rotation itself succeeded. Reporting this error
+			// would tell the caller the password did not change, and their
+			// retry with the old password would then be rejected. The stale
+			// OIDC-only flag is a preference, not the credential.
+			logger.Errorf(ctx,
+				"password changed for user %s but the OIDC-only preference could not be cleared: %v",
+				userID, err)
 		}
 	}
 
 	// Invalidate every outstanding session so a stolen token cannot
 	// survive a password rotation.
 	return s.tokenRepo.RevokeTokensByUserID(ctx, userID)
-}
-
-// revokeSessionsAfterPasswordChange tears the sessions down and reports a
-// failure in the log instead of the response: it runs on an error path where
-// the primary error is what the caller needs to see.
-func (s *userService) revokeSessionsAfterPasswordChange(ctx context.Context, userID string) {
-	if err := s.tokenRepo.RevokeTokensByUserID(context.WithoutCancel(ctx), userID); err != nil {
-		logger.Errorf(ctx,
-			"password changed for user %s but session revocation failed: %v", userID, err)
-	}
 }
 
 // AdminResetPassword replaces a user's password without checking the previous
@@ -1725,9 +1720,11 @@ func (s *userService) RefreshToken(
 		// A revoked token presented again is the replay signal, not a plain
 		// rejection: the first holder already rotated it (or a rotation is
 		// racing this attempt), and the session those rotations minted must
-		// not outlive the leak. Tear everything down so a stolen token that
-		// beat the legitimate client cannot keep its new session.
+		// not outlive the leak. Mark first, then tear everything down: a
+		// rotation that already minted its pair re-reads the mark below and
+		// tears its own session down if the bulk revoke ran too early.
 		if tokenRecord != nil {
+			s.markRefreshTokenReuse(ctx, refreshTokenString, userID)
 			s.revokeAllSessionsForReuse(ctx, userID)
 		}
 		return "", "", errors.New("refresh token is revoked")
@@ -1757,13 +1754,43 @@ func (s *userService) RefreshToken(
 		return "", "", fmt.Errorf("revoke refresh token: %w", err)
 	}
 	if !rotated {
+		s.markRefreshTokenReuse(ctx, refreshTokenString, userID)
 		s.revokeAllSessionsForReuse(ctx, userID)
 		logger.Warnf(ctx, "Refresh token reuse detected for user %s; all sessions revoked", userID)
 		return "", "", errors.New("refresh token reuse detected")
 	}
 
 	// Generate new tokens
-	return s.GenerateTokens(ctx, user)
+	accessToken, newRefreshToken, err = s.GenerateTokens(ctx, user)
+	if err != nil {
+		return "", "", err
+	}
+	// Close the mint/revoke race: a concurrent replay marks the token before
+	// its bulk revoke, and that revoke may have run before these rows existed.
+	// Re-reading the mark after the inserts makes either order tear the new
+	// session down.
+	marked, markErr := s.tokenRepo.RefreshTokenReuseMarked(ctx, refreshTokenString)
+	if markErr != nil {
+		s.revokeAllSessionsForReuse(ctx, userID)
+		return "", "", fmt.Errorf("check refresh token reuse: %w", markErr)
+	}
+	if marked {
+		s.revokeAllSessionsForReuse(ctx, userID)
+		logger.Warnf(ctx, "Refresh token reuse detected for user %s during rotation; minted session revoked", userID)
+		return "", "", errors.New("refresh token reuse detected")
+	}
+	return accessToken, newRefreshToken, nil
+}
+
+// markRefreshTokenReuse flags a replayed token before the bulk revoke. A
+// failure is logged rather than surfaced: the caller is rejected either way
+// and the bulk revoke still runs.
+func (s *userService) markRefreshTokenReuse(ctx context.Context, tokenValue, userID string) {
+	if err := s.tokenRepo.MarkRefreshTokenReuse(context.WithoutCancel(ctx), tokenValue); err != nil {
+		logger.Errorf(ctx,
+			"refresh token reuse detected for user %s but the reuse mark could not be written: %v",
+			userID, err)
+	}
 }
 
 // revokeAllSessionsForReuse tears down every session of a user whose refresh

@@ -42,7 +42,11 @@ type FAQBatchUpsertPayload struct {
     Entries     []FAQEntryPayload `json:"entries" binding:"required"` // 也可经 EntriesURL 从对象存储拉取
     Mode        string            `json:"mode" binding:"oneof=append replace"`
     KnowledgeID string            `json:"knowledge_id"`
-    TaskID      string            `json:"task_id"` // 可选，不传自动生成；自定义值仅允许 [A-Za-z0-9_-]，≤128 字符
+    // 可选，不传自动生成；自定义值仅允许 [A-Za-z0-9_-]，≤128 字符。
+    // 提交时会解析其中的租户段：缺段返回 400；租户段须等于提交方空间或
+    // 知识库所属空间。要能轮询进度，租户段必须是提交方自己的空间，
+    // 否则 GET /faq/import/progress/:task_id 返回 404。
+    TaskID      string            `json:"task_id"`
     DryRun      bool              `json:"dry_run"` // 仅验证不落库
 }
 ```
@@ -64,6 +68,8 @@ flowchart TB
     J --> K["finalizeFAQValidation: 统计 + 失败条目 CSV (量大时生成下载 URL)"]
     K --> L["GET /faq/import/progress/:task_id 轮询 FAQImportProgress"]
 ```
+
+进度记录按调用方所在空间隔离：`/faq/import/progress/:task_id` 先从 task_id 解析内嵌租户段，解析失败返回 400 `invalid task ID`，与调用方空间不一致返回 404。自动生成的 task_id 使用发起人所在空间的租户段，共享知识库的发起人可以正常轮询；自定义 task_id 用知识库所属空间租户段能提交成功，但发起人轮询会 404，需要使用自己的空间租户段。
 
 进度对象 `FAQImportProgress` 的统计字段：`success_count` / `failed_count` / `partial_failed_count`（相似问或反例被剔除但条目仍导入）/ `skipped_count`（重复跳过）/ `merged_count` / `added_count`、`failed_entries[]`（含失败原因与原始内容）与 `failed_entries_url`（存储对象路径，须经 `/files` 鉴权代理下载）、`import_mode`、`processing_time`；任务状态 `pending → processing → completed / failed`。
 

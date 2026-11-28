@@ -154,3 +154,37 @@ func TestLKEAPClientFallsBackToTheDefaultModel(t *testing.T) {
 	require.Len(t, upstream.requests, 1)
 	assert.Equal(t, LKEAPDefaultRerankModel, upstream.requests[0].body["Model"])
 }
+
+// A ciphertext value means the row could not be decrypted (key rotated or
+// missing). SDK constructors must not hand it to upstream as a credential.
+func TestRerankClientsRejectUndecryptableSecrets(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		call func() error
+	}{
+		{
+			name: "lkeap",
+			call: func() error {
+				_, err := newLKEAPClient(
+					&RerankerConfig{APIKey: "AKIDxxx", ExtraConfig: map[string]string{"secret_key": "enc:v1:unused"}},
+					&modelruntime.Resolved{RemoteModel: "lke-reranker-base"})
+				return err
+			},
+		},
+		{
+			name: "volcengine",
+			call: func() error {
+				_, err := newVolcengineClient(
+					&RerankerConfig{APIKey: "AKIDxxx", ExtraConfig: map[string]string{"secret_key": "enc:v1:unused"}},
+					&modelruntime.Resolved{BaseURL: "https://example.invalid", RemoteModel: "m"})
+				return err
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := tc.call()
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), "decrypt")
+		})
+	}
+}

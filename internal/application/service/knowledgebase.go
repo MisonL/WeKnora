@@ -1242,19 +1242,29 @@ func (s *knowledgeBaseService) ProcessKBDelete(ctx context.Context, t *asynq.Tas
 
 		// Delete physical files, extracted images, and adjust storage
 		logger.Infof(ctx, "Deleting physical files and extracted images")
-		storageAdjust := int64(0)
 		for _, knowledge := range knowledgeList {
 			if knowledge.FilePath != "" {
 				if err := s.fileSvc.DeleteFile(ctx, knowledge.FilePath); err != nil {
 					logger.Warnf(ctx, "Failed to delete file %s: %v", knowledge.FilePath, err)
 				}
 			}
-			storageAdjust -= knowledge.StorageSize
 		}
 		deleteExtractedImages(ctx, s.fileSvc, knowledgeResourceOwners(s.resourceCatalog, knowledgeIDs...), tenantID, imageURLs)
-		if storageAdjust != 0 {
-			if err := s.tenantRepo.AdjustStorageUsed(ctx, tenantID, storageAdjust); err != nil {
-				logger.Warnf(ctx, "Failed to adjust tenant storage: %v", err)
+		// The gate is the id list, not the plan snapshot: a document can hold
+		// billed bytes the snapshot does not show (an FAQ index that finished
+		// after the list was loaded), and the settlement reads live ledgers.
+		if len(knowledgeIDs) > 0 {
+			// One transaction claims the chunks just deleted and returns each
+			// knowledge's live ledger to the meter: the plan-time snapshot may
+			// already be stale if a per-chunk settlement won the race. A failure
+			// rolls the claim back, so the bytes stay billed and remain refundable.
+			settlement, err := s.chunkRepo.SettleBulkKnowledgeRefunds(ctx, tenantID, knowledgeIDs)
+			if err != nil {
+				logger.Errorf(ctx, "KB delete task: bulk storage refund failed: %v (tenant=%d, kb=%s)", err, tenantID, kbID)
+				return err
+			}
+			if settlement.Total > 0 {
+				logger.Infof(ctx, "KB delete task refunded %d bytes across %d knowledge entries", settlement.Total, len(knowledgeIDs))
 			}
 		}
 

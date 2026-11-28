@@ -163,6 +163,7 @@ var protectedUserColumns = []string{
 	"oidc_issuer",
 	"oidc_subject",
 	"created_at",
+	"deleted_at",
 }
 
 // UpdateUser updates the editable profile/preferences fields of user data.
@@ -553,8 +554,18 @@ func (r *authTokenRepository) GetTokensByUserID(ctx context.Context, userID stri
 }
 
 // UpdateToken updates a token
+// UpdateToken persists the token's revocation state. Only the columns this
+// write owns are touched: a full-row Save would write back reuse_marked as the
+// caller loaded it, erasing a replay flag another request wrote in the
+// meantime.
 func (r *authTokenRepository) UpdateToken(ctx context.Context, token *types.AuthToken) error {
-	return r.db.WithContext(ctx).Save(token).Error
+	updatedAt := token.UpdatedAt
+	if updatedAt.IsZero() {
+		updatedAt = time.Now()
+	}
+	return r.db.WithContext(ctx).Model(&types.AuthToken{}).
+		Where("id = ?", token.ID).
+		Updates(map[string]interface{}{"is_revoked": token.IsRevoked, "updated_at": updatedAt}).Error
 }
 
 // DeleteToken deletes a token
@@ -585,4 +596,25 @@ func (r *authTokenRepository) RevokeTokenIfActive(ctx context.Context, tokenValu
 // RevokeTokensByUserID revokes all tokens for a user
 func (r *authTokenRepository) RevokeTokensByUserID(ctx context.Context, userID string) error {
 	return r.db.WithContext(ctx).Model(&types.AuthToken{}).Where("user_id = ?", userID).Update("is_revoked", true).Error
+}
+
+// MarkRefreshTokenReuse flags a replayed refresh token. The flag is written
+// before the bulk revoke so the rotation that consumed the token can notice
+// the replay even when the bulk revoke ran before the winner's new rows were
+// inserted.
+func (r *authTokenRepository) MarkRefreshTokenReuse(ctx context.Context, tokenValue string) error {
+	return r.db.WithContext(ctx).Model(&types.AuthToken{}).
+		Where("token = ?", tokenValue).
+		Update("reuse_marked", true).Error
+}
+
+// RefreshTokenReuseMarked reports whether the token was flagged as replayed.
+func (r *authTokenRepository) RefreshTokenReuseMarked(
+	ctx context.Context, tokenValue string,
+) (bool, error) {
+	var count int64
+	err := r.db.WithContext(ctx).Model(&types.AuthToken{}).
+		Where("token = ? AND reuse_marked = ?", tokenValue, true).
+		Count(&count).Error
+	return count > 0, err
 }

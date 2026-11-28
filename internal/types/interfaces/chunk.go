@@ -130,6 +130,39 @@ type ChunkRepository interface {
 	// tenant is soft-deleted. The index-delete worker uses it to touch vectors
 	// only for rows a fenced delete actually reached.
 	SoftDeletedChunkIDs(ctx context.Context, tenantID uint64, ids []string) ([]string, error)
+	// SettleVectorRefunds settles, at most once per chunk, the storage refund
+	// for the vectors of the given ids in one transaction: it claims this
+	// tenant's soft-deleted rows by flipping vector_refunded_at from NULL,
+	// subtracts their total from tenants.storage_used, and subtracts each
+	// knowledge's share from knowledges.storage_size. Only callers that
+	// actually removed the vectors may settle, and because the claim, the
+	// tenant meter and the knowledge ledger commit or roll back together,
+	// neither the synchronous delete nor the durable cleanup task -- however
+	// often either retries -- can report the same bytes twice, and no failure
+	// leaves a claimed-but-unrefunded chunk behind. sizes carries the bytes
+	// each chunk's vectors occupy; ids absent from it are never claimed.
+	//
+	// A knowledge's share is bounded by what its own ledger still holds: a
+	// knowledge that was never billed for these chunks (cloned, or re-indexed
+	// through a path that did not charge) refunds nothing, and a knowledge
+	// whose ledger was already partly refunded is never refunded past it.
+	SettleVectorRefunds(ctx context.Context, tenantID uint64, sizes map[string]int64) (*types.VectorRefundSettlement, error)
+	// SettleBulkKnowledgeRefunds returns the whole remaining ledger of each
+	// knowledge to the tenant meter in one transaction. It claims the
+	// knowledge's soft-deleted chunk rows first (so per-chunk settlements can
+	// no longer pay the same bytes), reads each knowledge's CURRENT
+	// storage_size -- never a plan-time snapshot, which a concurrent
+	// per-chunk settlement may already have overtaken -- subtracts the sum
+	// from tenants.storage_used and zeroes the knowledge ledgers, all in the
+	// same transaction. Missing knowledge rows are skipped; a retry of the
+	// same call pays nothing. Returns the bytes actually refunded per
+	// knowledge.
+	SettleBulkKnowledgeRefunds(ctx context.Context, tenantID uint64, knowledgeIDs []string) (*types.VectorRefundSettlement, error)
+	// SoftDeletedChunksByIDs returns the full rows of this tenant's
+	// soft-deleted chunks among the given ids. The refund paths use it to
+	// rebuild the index info a chunk indexed, so its bytes can be estimated
+	// after the row is gone.
+	SoftDeletedChunksByIDs(ctx context.Context, tenantID uint64, ids []string) ([]*types.Chunk, error)
 	// DeleteChunksByKnowledgeID deletes chunks by knowledge id
 	DeleteChunksByKnowledgeID(ctx context.Context, tenantID uint64, knowledgeID string) error
 	// DeleteByKnowledgeList deletes all chunks for a knowledge list

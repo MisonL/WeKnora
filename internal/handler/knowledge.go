@@ -246,10 +246,11 @@ func (h *KnowledgeHandler) enqueueKnowledgeListDelete(
 	ctx context.Context, tenantID uint64, kbID string, ids []string,
 ) (string, error) {
 	payload := types.KnowledgeListDeletePayload{
-		KnowledgeBaseID: kbID,
-		TenantID:        tenantID,
-		KnowledgeIDs:    ids,
-		Initiator:       types.TaskInitiatorFromContext(ctx),
+		KnowledgeBaseID:     kbID,
+		TenantID:            tenantID,
+		KnowledgeIDs:        ids,
+		Initiator:           types.TaskInitiatorFromContext(ctx),
+		SettleRefundOnRetry: true,
 	}
 	langfuse.InjectTracing(ctx, &payload)
 	payloadBytes, err := json.Marshal(payload)

@@ -60,6 +60,7 @@ var versionedSQLiteColumns = map[string][]string{
 	"memory_items":          {"replaces_id"},                                               // 000094
 	"tenants":               {"api_principal_config"},                                      // 000064
 	"users":                 {"is_system_admin", "oidc_issuer", "oidc_subject"},            // 000053, 000137
+	"auth_tokens":           {"reuse_marked"},                                              // 000054
 	"knowledges":            {"pending_subtasks_count", "profile"},                         // 000056, 000101
 	"knowledge_bases":       {"profile_config", "generated_profile"},                       // 000101
 	// 000034/085/097/105/119
@@ -71,15 +72,15 @@ var versionedSQLiteColumns = map[string][]string{
 		"host_workspace_dir",       // 000029
 		"owner_auth_source",        // 000046
 	},
-	"session_sandbox_assignments": {"released_at", "cleanup_due_at"},    // 000047
-	"tenant_invitations":          {"token", "accepted_count"},          // 000054
-	"embed_channels":              {"allow_memory"},                     // 000060
-	"im_channels":                 {"locale"},                           // 000030
-	"chunks":                      {"source_locators"},                  // 000033
-	"mcp_oauth_tokens":            {"principal_type", "principal_id"},   // 000064
-	"mcp_tool_approvals":          {"enabled", "risk", "observed_risk"}, // 000091, 000126
-	"mcp_services":                {"usage_instructions"},               // 000092
-	"message_artifacts":           {"deleted_at"},                       // 000107
+	"session_sandbox_assignments": {"released_at", "cleanup_due_at"},         // 000047
+	"tenant_invitations":          {"token", "accepted_count"},               // 000054
+	"embed_channels":              {"allow_memory"},                          // 000060
+	"im_channels":                 {"locale"},                                // 000030
+	"chunks":                      {"source_locators", "vector_refunded_at"}, // 000033, 000055
+	"mcp_oauth_tokens":            {"principal_type", "principal_id"},        // 000064
+	"mcp_tool_approvals":          {"enabled", "risk", "observed_risk"},      // 000091, 000126
+	"mcp_services":                {"usage_instructions"},                    // 000092
+	"message_artifacts":           {"deleted_at"},                            // 000107
 	"tenant_skills": {
 		"envs", "served", "catalog_id", "install_session_id", "install_message_id",
 	}, // 000028
@@ -89,7 +90,7 @@ var versionedSQLiteColumns = map[string][]string{
 	}, // 000028
 }
 
-const expectedSQLiteMigrationVersion = 53
+const expectedSQLiteMigrationVersion = 55
 
 func TestSQLiteMigrationsCreateVersionedSchema(t *testing.T) {
 	repoRoot := sqliteRepoRoot(t)

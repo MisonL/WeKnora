@@ -37,6 +37,25 @@ func TestApplyCustomHeaders_SkipReserved(t *testing.T) {
 	}
 }
 
+// An old cache/model row whose header value could not be decrypted keeps its
+// ciphertext. It must never be sent to the upstream provider: the ciphertext
+// is not a valid credential and would be rejected as a wrong key.
+func TestApplyCustomHeaders_SkipsUndecryptableCiphertext(t *testing.T) {
+	req, _ := http.NewRequest("GET", "https://example.com", nil)
+
+	ApplyCustomHeaders(req, map[string]string{
+		"X-API-Key":  "enc:v1:YWJjZA==",
+		"X-Trace-Id": "trace-123",
+	})
+
+	if got := req.Header.Get("X-API-Key"); got != "" {
+		t.Fatalf("ciphertext was sent upstream: %q", got)
+	}
+	if got := req.Header.Get("X-Trace-Id"); got != "trace-123" {
+		t.Fatalf("X-Trace-Id not injected: %q", got)
+	}
+}
+
 func TestApplyCustomHeaders_NilSafe(t *testing.T) {
 	ApplyCustomHeaders(nil, map[string]string{"x": "y"})
 	req, _ := http.NewRequest("GET", "https://example.com", nil)

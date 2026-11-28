@@ -27,6 +27,16 @@ type embedFailureKnowledgeRepo struct {
 	storedAfterReads int
 	reads            int
 	updates          []types.Knowledge
+	storageSizes     []int64
+}
+
+// SetKnowledgeStorageSize records the ledger write processChunks makes after a
+// persisted finalize; the embedded repository would panic on the nil interface.
+func (r *embedFailureKnowledgeRepo) SetKnowledgeStorageSize(
+	_ context.Context, _ uint64, _ string, size int64,
+) error {
+	r.storageSizes = append(r.storageSizes, size)
+	return nil
 }
 
 func (r *embedFailureKnowledgeRepo) GetKnowledgeByID(

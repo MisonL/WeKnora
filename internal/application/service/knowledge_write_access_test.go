@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"testing"
 
 	"github.com/Tencent/WeKnora/internal/application/access"
@@ -71,6 +72,10 @@ type writeIndexSpy struct {
 	interfaces.RetrieveEngineService
 	enabled map[string]bool
 	tags    map[string]string
+	deleted []string
+	// deleteErr makes the vector delete fail, so callers take their failure
+	// paths.
+	deleteErr error
 }
 
 func (*writeIndexSpy) EngineType() types.RetrieverEngineType {
@@ -79,6 +84,14 @@ func (*writeIndexSpy) EngineType() types.RetrieverEngineType {
 
 func (*writeIndexSpy) Support() []types.RetrieverType {
 	return []types.RetrieverType{types.VectorRetrieverType}
+}
+
+func (s *writeIndexSpy) DeleteByChunkIDList(_ context.Context, ids []string, _ int, _ string) error {
+	if s.deleteErr != nil {
+		return s.deleteErr
+	}
+	s.deleted = append(s.deleted, ids...)
+	return nil
 }
 
 func (s *writeIndexSpy) BatchUpdateChunkEnabledStatus(_ context.Context, values map[string]bool) error {
@@ -315,6 +328,39 @@ func TestFAQBatchPreflightRejectsBeforeAnyWrite(t *testing.T) {
 			require.Equal(t, "tag", chunk.TagID)
 		})
 	}
+}
+
+// A FAQ delete soft-deletes the rows before it removes their vectors. If the
+// vector delete fails, the request retry can no longer see the rows -- they are
+// already gone from every plan -- so the ids must go to the durable task that
+// removes the vectors and settles their storage refund.
+func TestFAQDeleteQueuesIndexCleanupWhenVectorDeleteFails(t *testing.T) {
+	f := newFAQWriteFixture(t)
+	f.index.deleteErr = errors.New("vector store unavailable")
+	require.NoError(t, f.db.Create(&types.Knowledge{
+		ID: "faq-2", TenantID: 7, KnowledgeBaseID: "kb", Type: types.KnowledgeTypeFAQ,
+	}).Error)
+	require.NoError(t, f.db.Create(&types.Chunk{
+		ID: "one-b", SeqID: 3, TenantID: 7, KnowledgeBaseID: "kb", KnowledgeID: "faq-2",
+		ChunkType: types.ChunkTypeFAQ, TagID: "tag", IsEnabled: true,
+	}).Error)
+
+	err := f.svc.DeleteFAQEntries(f.ctx, "kb", []int64{1, 3})
+	require.ErrorContains(t, err, "vector store unavailable")
+	require.ElementsMatch(t, []string{"one", "one-b"}, f.deletes.deleted,
+		"every row the batch soft-deleted is cleaned up")
+	require.Len(t, f.queue.tasks, 1, "the vectors must not be left behind for a plan that cannot see the deleted rows")
+	task := f.queue.tasks[0]
+	require.Equal(t, types.TypeIndexDeleteIfDeleted, task.Type())
+	var payload types.IndexDeletePayload
+	require.NoError(t, json.Unmarshal(task.Payload(), &payload))
+	require.Equal(t, uint64(7), payload.TenantID)
+	require.Equal(t, "kb", payload.KnowledgeBaseID)
+	require.Equal(t, types.KnowledgeTypeFAQ, payload.KBType)
+	require.ElementsMatch(t, []string{"one", "one-b"}, payload.ChunkIDs,
+		"one task covers every group whose vectors failed, not just the first")
+	require.True(t, payload.OnlyIfDeleted, "the worker may only touch rows whose chunk row is already deleted")
+	require.True(t, payload.RefundStorage, "the worker pays the storage the removed vectors held")
 }
 
 func TestFAQDeleteValidatesEntireSelectionAndParents(t *testing.T) {

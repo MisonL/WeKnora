@@ -227,7 +227,13 @@ func (s *tenantInvitationService) Accept(
 	if inv.InviteeUserID != callerUserID {
 		return nil, ErrInvitationForbidden
 	}
-	if inv.Status != types.TenantInvitationStatusPending {
+	// A claimed row with no completion time is an accept that was interrupted
+	// between the claim and the membership write (the compensation write can
+	// fail too). The invitee is the only caller allowed here, so finishing it
+	// is safe. A row whose responded_at is set is a completed accept and stays
+	// terminal even if its member was later removed.
+	resumingClaim := inv.Status == types.TenantInvitationStatusAccepted && inv.RespondedAt == nil
+	if inv.Status != types.TenantInvitationStatusPending && !resumingClaim {
 		return nil, ErrInvitationNotPending
 	}
 	if inv.IsExpired(s.now()) {
@@ -244,12 +250,18 @@ func (s *tenantInvitationService) Accept(
 	// writer wins it owns the outcome, so a revoke that succeeded can never
 	// be followed by this accept creating a usable membership. The reverse
 	// order (membership first) left exactly that window open.
-	if err := s.repo.MarkStatusIfPending(ctx, invID, types.TenantInvitationStatusAccepted, now); err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, ErrInvitationNotPending
+	//
+	// responded_at is not stamped here: it marks a completed accept, and is
+	// written only after the membership exists. That keeps an interrupted
+	// claim resumable by a retry.
+	if !resumingClaim {
+		if err := s.repo.ClaimPendingForAccept(ctx, invID); err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return nil, ErrInvitationNotPending
+			}
+			logger.Errorf(ctx, "invitation %d accept could not claim the invitation: %v", invID, err)
+			return nil, err
 		}
-		logger.Errorf(ctx, "invitation %d accept could not claim the invitation: %v", invID, err)
-		return nil, err
 	}
 
 	// Create the actual tenant_members row now that the invitation is ours.
@@ -265,6 +277,7 @@ func (s *tenantInvitationService) Accept(
 		if errors.Is(err, ErrMembershipAlreadyExists) {
 			existing, getErr := s.memberSvc.GetMembership(ctx, inv.InviteeUserID, inv.TenantID)
 			if getErr == nil && existing != nil {
+				s.completeAcceptedClaim(ctx, invID, now)
 				s.emitInvitationAccepted(ctx, inv)
 				return existing, nil
 			}
@@ -282,8 +295,23 @@ func (s *tenantInvitationService) Accept(
 		return nil, err
 	}
 
+	s.completeAcceptedClaim(ctx, invID, now)
 	s.emitInvitationAccepted(ctx, inv)
 	return member, nil
+}
+
+// completeAcceptedClaim stamps the completion time after the membership row
+// exists. A failure is logged rather than surfaced: the membership is already
+// usable, and a retry would observe it as an idempotent "already a member".
+func (s *tenantInvitationService) completeAcceptedClaim(
+	ctx context.Context, invID uint64, at time.Time,
+) {
+	if err := s.repo.CompleteAccepted(ctx, invID, at); err != nil &&
+		!errors.Is(err, gorm.ErrRecordNotFound) {
+		logger.Errorf(ctx,
+			"invitation %d membership exists but its completion time could not be written: %v",
+			invID, err)
+	}
 }
 
 // MarkPendingAcceptedIfExists reconciles a stale per-user pending row when

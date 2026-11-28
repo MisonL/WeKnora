@@ -131,6 +131,19 @@ func (t *discoverTransport) RequiresLegacyProtocol() bool {
 // CustomHeaders are always layered on top regardless of strategy and may
 // override the strategy header.
 func applyAuthHeaders(headers map[string]string, ac *types.MCPAuthConfig) {
+	// A value that is still ciphertext means its row could not be decrypted
+	// (SYSTEM_AES_KEY missing or rotated). Sending it would authenticate with
+	// ciphertext and fail upstream in a way that looks like a wrong key; drop
+	// it so the call fails for the truthful reason instead. This runs even
+	// when ac is nil: svc.Headers is encrypted at rest too, and a service with
+	// no auth config never reached the cleanup before.
+	defer func() {
+		for key, value := range headers {
+			if strings.HasPrefix(value, secutils.EncPrefix) {
+				delete(headers, key)
+			}
+		}
+	}()
 	if ac == nil {
 		return
 	}
@@ -160,15 +173,6 @@ func applyAuthHeaders(headers map[string]string, ac *types.MCPAuthConfig) {
 	}
 	for key, value := range ac.CustomHeaders {
 		headers[key] = value
-	}
-	// A value that is still ciphertext means its row could not be decrypted
-	// (SYSTEM_AES_KEY missing or rotated). Sending it would authenticate with
-	// ciphertext and fail upstream in a way that looks like a wrong key; drop
-	// it so the call fails for the truthful reason instead.
-	for key, value := range headers {
-		if strings.HasPrefix(value, "enc:v1:") {
-			delete(headers, key)
-		}
 	}
 }
 

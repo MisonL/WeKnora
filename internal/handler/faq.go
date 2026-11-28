@@ -186,6 +186,7 @@ func parseOptionalFAQEnabled(c *gin.Context) (*bool, error) {
 // @Summary      批量更新/插入FAQ条目
 // @Description  异步批量更新或插入FAQ条目。支持 dry_run 模式（设置 dry_run=true），异步验证不实际导入。
 // @Description  dry_run 模式是异步操作，返回 task_id，通过 /faq/import/progress/{task_id} 查询进度和结果。
+// @Description  自定义 task_id 除字符集（字母、数字、"_-"）与长度（≤128）外，还必须带有租户段与毫秒时间戳段（形如 faq_import_<tenantID>_<13位时间戳>_<后缀>）：缺段返回 400，租户段既不是提交方空间也不是知识库所属空间同样返回 400。要能轮询进度，租户段必须是提交方自己的空间，否则 GET /faq/import/progress/{task_id} 返回 404。
 // @Description  验证内容包括：1) 条目基本格式 2) 重复问题（批次内和知识库已有） 3) 内容安全检查。
 // @Tags         FAQ管理
 // @Accept       json
@@ -636,11 +637,13 @@ func (h *FAQHandler) GetEntry(c *gin.Context) {
 // GetImportProgress godoc
 // @Summary      获取FAQ导入进度
 // @Description  获取FAQ导入任务的进度
+// @Description  task_id 必须带有创建任务时内嵌的空间租户段与毫秒时间戳段；解析不出这两段的 id 返回 400 invalid task ID，内嵌租户与调用方空间不一致的 id 返回 404。
 // @Tags         FAQ管理
 // @Accept       json
 // @Produce      json
 // @Param        task_id  path      string  true  "任务ID"
 // @Success      200      {object}  handler.DataResponse{data=types.FAQImportProgress}  "导入进度"
+// @Failure      400      {object}  errors.AppError         "任务ID格式无效"
 // @Failure      404      {object}  errors.AppError         "任务不存在"
 // @Security     Bearer
 // @Security     ApiKeyAuth

@@ -80,6 +80,18 @@ type TenantInvitationRepository interface {
 	// some other writer has since moved (declined, revoked, expired) untouched.
 	RevertAcceptedToPending(ctx context.Context, id uint64) error
 
+	// ClaimPendingForAccept transitions a pending row to accepted without
+	// stamping responded_at. responded_at is written by CompleteAccepted only
+	// after the membership exists, so an accept interrupted after the claim
+	// (crash, or a failed membership write whose release also failed) remains
+	// distinguishable from a completed accept and can be resumed by a retry.
+	ClaimPendingForAccept(ctx context.Context, id uint64) error
+
+	// CompleteAccepted stamps responded_at on a claimed row. The WHERE clause
+	// requires status='accepted' AND responded_at IS NULL, so only the first
+	// completion wins.
+	CompleteAccepted(ctx context.Context, id uint64, respondedAt time.Time) error
+
 	// SweepExpired transitions all pending rows whose expires_at is
 	// before `now` into the expired state. Returns the affected row
 	// count so callers can decide whether to emit per-row audit

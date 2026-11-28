@@ -62,6 +62,7 @@ func (r loggerResponseBodyWriter) Write(b []byte) (int, error) {
 var sensitiveJSONFieldNames = []string{
 	"new_password", "old_password", "password", "passwd", "ticket", "token",
 	"access_token", "refresh_token", "next_token", "device_token",
+	"cookie", "set_cookie",
 	"pending_token", "pairing_link", "id_token", "authorization",
 	"auth_token", "api_key", "api_secret", "secret_key", "client_secret",
 	"private_key", "secret", "authorization_url", "authorization_attempt",
@@ -77,9 +78,14 @@ var sensitiveJSONFieldNames = []string{
 
 // sensitiveJSONWholeValueKeys replace the entire subtree, not just a scalar:
 // these objects exist to carry credentials and every leaf matters.
+// custom_headers is the auth_config sibling of headers (model/MCP custom
+// headers), and env_vars is the stdio MCP process environment; neither follows
+// the scalar naming rules, so both need whole-subtree treatment.
 var sensitiveJSONWholeValueKeys = map[string]struct{}{
-	"credentials": {},
-	"headers":     {},
+	"credentials":   {},
+	"headers":       {},
+	"customheaders": {},
+	"envvars":       {},
 }
 
 // sensitiveJSONFields is the normalized key set used by the JSON-aware
@@ -202,11 +208,11 @@ func redactTruncatedCredentialContainers(body string) string {
 	return body + suffix
 }
 
-// credentialContainerTruncatedRegex matches a credentials/headers object that
+// credentialContainerTruncatedRegex matches a credential-container object that
 // runs to the end of a preview. Being non-JSON at this point, the object's
 // extent cannot be trusted, so the redaction is deliberately greedy.
 var credentialContainerTruncatedRegex = regexp.MustCompile(
-	`(?i)("(?:credentials|headers)(?:'|\\")?")\s*:\s*\{.*\z`)
+	`(?i)("(?:credentials|headers|custom_headers|env_vars)(?:'|\\")?")\s*:\s*\{.*\z`)
 
 // redactExtraJSONFields applies the path-specific keys to a body that failed
 // JSON parsing (typically a truncated preview), using the same quote-aware

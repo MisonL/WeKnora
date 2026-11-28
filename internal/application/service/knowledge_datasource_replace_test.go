@@ -27,6 +27,14 @@ func (c *datasourceReplacementChunks) DeleteByKnowledgeList(context.Context, uin
 	return c.err
 }
 
+// The delete path settles the bulk storage refund itself; this fake only
+// exercises ordering, so the settlement reports nothing refunded.
+func (c *datasourceReplacementChunks) SettleBulkKnowledgeRefunds(
+	context.Context, uint64, []string,
+) (*types.VectorRefundSettlement, error) {
+	return &types.VectorRefundSettlement{PerKnowledge: map[string]int64{}}, nil
+}
+
 type datasourceReplacementTenant struct{ interfaces.TenantRepository }
 
 func (datasourceReplacementTenant) AdjustStorageUsed(context.Context, uint64, int64) error {

@@ -55,7 +55,7 @@ curl $BASE/api/v1/knowledge-bases/kb-1/faq/entries/12 -H "Authorization: Bearer 
 | `entries` | []FAQEntryPayload | 是，且**不能是空数组** | 批量条目 |
 | `mode` | string | 是，只能是 `append` 或 `replace` | 追加或替换 |
 | `knowledge_id` | string | 否 | FAQ 知识实体 ID |
-| `task_id` | string | 否 | 自定义任务 ID，仅允许字母、数字、`_`、`-`，最长 128 字符，否则返回 400 |
+| `task_id` | string | 否 | 自定义任务 ID，仅允许字母、数字、`_`、`-`，最长 128 字符。提交时还会解析其中的租户段：格式不合法（缺租户/时间戳段）返回 400 `task_id 格式不合法（必须包含租户段）`，租户段既不是提交方空间也不是知识库所属空间时返回 400 `task_id 不属于当前空间`。要能被 `/faq/import/progress/:task_id` 轮询，租户段必须是**提交方自己的空间**：只有知识库所属空间嵌入时的 ID 能提交成功，但发起人轮询会得到 404 |
 | `dry_run` | bool | 否 | 仅校验不落库 |
 
 请求体必须是**单个完整的 JSON 对象**：读完整个值之后若还有多余内容（例如 `{"mode":"append","entries":[...]}xyz`），会被拒绝。这是为了在做条数预算前先把整个请求体读进内存——解码器不接受尾随内容。
@@ -210,6 +210,8 @@ curl -X PUT $BASE/api/v1/knowledge-bases/kb-1/faq/import/last-result/display \
 ### GET /api/v1/faq/import/progress/:task_id
 
 用途：查询 FAQ 导入/dry-run 进度（任务按空间隔离）。权限：Viewer+；API key `retrieve`/`ingest`/full。
+
+`task_id` 必须能被解析出「租户段 + 毫秒时间戳段」（生成 ID 形如 `faq_import_<tenantID>_<13 位时间戳>_<后缀>`）：解析不出返回 400 `invalid task ID`；内嵌租户与调用方所在空间不一致返回 404 `task not found`。错误体遵循统一包装：HTTP 状态在响应行，`error.code`/`error.message` 在 JSON 的 `error` 字段。提交端同样会校验：自定义 `task_id` 没有租户段直接 400，租户段必须等于提交方空间或知识库所属空间；共享知识库场景若想轮询到进度，请使用提交方自己的空间租户段。自动生成的 ID 一律使用发起人空间的租户段。
 
 响应：200 `{"success":true,"data":{status,progress,failed_entries,...}}`
 

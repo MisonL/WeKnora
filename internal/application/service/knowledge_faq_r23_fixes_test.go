@@ -519,6 +519,14 @@ func (r *orderedDeleteChunkRepo) DeleteChunksIfUnchanged(
 	return r.deletedIDs, r.deleteErr
 }
 
+// The vector delete that follows this fake's row delete finds no rows to size,
+// so it settles nothing: the storage refund is covered by the settlement tests.
+func (r *orderedDeleteChunkRepo) SoftDeletedChunksByIDs(
+	_ context.Context, _ uint64, _ []string,
+) ([]*types.Chunk, error) {
+	return nil, nil
+}
+
 // Defect: finalization deleted the entries file before writing the result, so
 // a failed write left a task that could not be retried.
 func TestFinalizeDeletesEntriesFileOnlyAfterTheResultIsPersisted(t *testing.T) {
@@ -770,6 +778,23 @@ func TestFAQImportRejectsForeignTaskID(t *testing.T) {
 		})
 		require.NoError(t, err, "tenant %d must be accepted", tenant)
 	}
+}
+
+// The progress route resolves the polling tenant from the task id and rejects
+// ids that do not carry one. A client-chosen id must therefore be refused at
+// submission: accepting it would mint a task whose progress the submitter can
+// never read back.
+func TestFAQImportRejectsClientTaskIDWithoutEmbeddedTenant(t *testing.T) {
+	f := newFAQWriteFixture(t)
+	_, err := f.svc.UpsertFAQEntries(f.ctx, f.kb.ID, &types.FAQBatchUpsertPayload{
+		TaskID: "client_task_1", Mode: types.FAQBatchModeAppend, DryRun: true,
+		Entries: []types.FAQEntryPayload{{
+			StandardQuestion: "How do I reset the password?",
+			Answers:          []string{"Use the self-service page."},
+		}},
+	})
+	require.Error(t, err, "an id without an embedded tenant cannot be polled and must be refused")
+	require.Contains(t, err.Error(), "task_id")
 }
 
 // Records written before the progress key became tenant-scoped live under the

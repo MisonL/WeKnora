@@ -43,19 +43,48 @@ func isSensitiveExtraConfigKey(key string) bool {
 }
 
 // isSensitiveMCPHeader reports whether an MCP header carries authentication
-// material: authorization (including X-/Proxy- variants), any *api-key, or any
-// *token* / *secret* name.
+// material: authorization (including X-/Proxy- variants), any *api-key,
+// *access-key, *private-key, any *token* / *secret* / *password* / *credential*
+// name, and the cookie/session carriers.
 func isSensitiveMCPHeader(name string) bool {
 	normalized := normalizeSecretFieldKey(name)
-	if strings.Contains(normalized, "authorization") || strings.HasSuffix(normalized, "apikey") {
+	if strings.Contains(normalized, "authorization") ||
+		strings.HasSuffix(normalized, "apikey") ||
+		strings.Contains(normalized, "accesskey") ||
+		strings.Contains(normalized, "privatekey") {
 		return true
 	}
-	// Cookie is a standard authentication carrier (session=<secret>) and must
+	// Cookie and session headers are standard authentication carriers and must
 	// be encrypted at rest like any other credential header.
-	if normalized == "cookie" {
+	if normalized == "cookie" || normalized == "setcookie" ||
+		strings.HasSuffix(normalized, "session") || strings.HasSuffix(normalized, "sessionid") {
 		return true
 	}
-	return strings.Contains(normalized, "token") || strings.Contains(normalized, "secret")
+	for _, marker := range []string{
+		"token", "secret", "password", "passwd", "passphrase", "credential",
+	} {
+		if strings.Contains(normalized, marker) {
+			return true
+		}
+	}
+	return false
+}
+
+// isSensitiveMCPEnvVar reports whether a stdio MCP environment variable
+// carries a credential. It starts from the header rules and adds the names
+// that are common for process environments but rare as headers
+// (DB_PASSWORD, AWS_ACCESS_KEY_ID, ...). Matching is on the normalized name.
+func isSensitiveMCPEnvVar(name string) bool {
+	if isSensitiveMCPHeader(name) {
+		return true
+	}
+	normalized := normalizeSecretFieldKey(name)
+	for _, marker := range []string{"password", "passwd", "accesskey", "privatekey", "credential"} {
+		if strings.Contains(normalized, marker) {
+			return true
+		}
+	}
+	return false
 }
 
 // encryptSecretMapValues returns a copy of in with values of sensitive keys

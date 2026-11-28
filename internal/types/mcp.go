@@ -450,15 +450,26 @@ func (c *MCPStdioConfig) Scan(value interface{}) error {
 	return json.Unmarshal(b, c)
 }
 
-// Value implements driver.Valuer interface for MCPEnvVars
+// Value implements driver.Valuer interface for MCPEnvVars.
+//
+// The stdio process environment carries the same credentials as headers
+// (SERVICE_TOKEN, DB_PASSWORD, ...). Sensitive values are encrypted into a
+// copy so the live process launch keeps plaintext; non-secret settings such
+// as LOG_LEVEL stay readable.
 func (e MCPEnvVars) Value() (driver.Value, error) {
 	if e == nil {
 		return nil, nil
 	}
-	return json.Marshal(e)
+	stored, err := encryptSecretMapValues(e, isSensitiveMCPEnvVar)
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(stored)
 }
 
-// Scan implements sql.Scanner interface for MCPEnvVars
+// Scan implements sql.Scanner interface for MCPEnvVars. Encrypted values are
+// decrypted; legacy plaintext rows pass through and undecryptable ciphertext
+// is kept for write-back.
 func (e *MCPEnvVars) Scan(value interface{}) error {
 	if value == nil {
 		*e = nil
@@ -468,7 +479,11 @@ func (e *MCPEnvVars) Scan(value interface{}) error {
 	if !ok {
 		return nil
 	}
-	return json.Unmarshal(b, e)
+	if err := json.Unmarshal(b, e); err != nil {
+		return err
+	}
+	decryptSecretMapValues(*e, isSensitiveMCPEnvVar, "mcp env vars")
+	return nil
 }
 
 // GetDefaultAdvancedConfig returns default advanced configuration

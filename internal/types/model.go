@@ -312,6 +312,16 @@ func (c ModelParameters) Value() (driver.Value, error) {
 		}
 		c.ExtraConfig = extra
 	}
+	// CustomHeaders carries the same class of gateway credentials as MCP
+	// headers. Encrypt a copy; ApplyCustomHeaders drops any value still marked
+	// as ciphertext so an old consumer cannot send it upstream.
+	if c.CustomHeaders != nil {
+		headers, err := encryptSecretMapValues(c.CustomHeaders, isSensitiveMCPHeader)
+		if err != nil {
+			return nil, err
+		}
+		c.CustomHeaders = headers
+	}
 	return json.Marshal(c)
 }
 
@@ -351,6 +361,7 @@ func (c *ModelParameters) Scan(value interface{}) error {
 	// plaintext rows pass through, encrypted values are decrypted, and an
 	// unreadable value keeps its ciphertext for write-back.
 	decryptSecretMapValues(c.ExtraConfig, isSensitiveExtraConfigKey, "model parameters extra_config")
+	decryptSecretMapValues(c.CustomHeaders, isSensitiveMCPHeader, "model parameters custom_headers")
 	return nil
 }
 

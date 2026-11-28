@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs'
 import test from 'node:test'
 
 import {
+  AuthRefreshRateLimitedError,
   StreamAuthError,
   clearAuthStorage,
   forceReloginRedirect,
@@ -95,6 +96,25 @@ test('missing refresh token clears credentials, redirects, and throws an Error',
   assert.equal(store.weknora_token, undefined)
   assert.equal(store.weknora_selected_tenant_id, undefined)
   assert.equal(location.href, '/login')
+})
+
+test('a rate-limited refresh keeps credentials instead of logging the user out', async () => {
+  const { store, location } = installBrowser()
+  store.weknora_refresh_token = 'rt-live'
+  store.weknora_token = 'expired'
+  store.weknora_selected_tenant_id = '9'
+
+  const rateLimited = { $httpStatus: 429 }
+  await assert.rejects(
+    () => refreshAccessTokenShared({
+      refresh: async () => ({ success: false, message: 'too many requests', ...rateLimited } as any),
+    }),
+    /too many requests/,
+  )
+  assert.equal(store.weknora_refresh_token, 'rt-live')
+  assert.equal(store.weknora_token, 'expired')
+  assert.equal(store.weknora_selected_tenant_id, '9')
+  assert.equal(location.href, 'http://localhost/chat', 'a retryable 429 must not navigate to /login')
 })
 
 test('a failed refresh clears the newly irrelevant session and redirects', async () => {
@@ -448,4 +468,78 @@ test('chat stream wires the shared retry and keeps the abort controller', () => 
   assert.match(source, /isStreamAuthError/)
   assert.match(source, /streamAbort/)
   assert.doesNotMatch(source, /forceReloginRedirect/)
+})
+
+// A 429 during an SSE refresh keeps the session (refreshAccessTokenShared
+// already left storage intact) and must not surface the relogin wording.
+test('a rate-limited refresh during an SSE send surfaces the real reason', async () => {
+  installBrowser()
+  await assert.rejects(
+    () => runStreamWithAuthRetry({
+      initialToken: 'expired',
+      isEmbed: false,
+      isCurrent: () => true,
+      refreshAccessToken: async () => {
+        throw new AuthRefreshRateLimitedError('too many requests')
+      },
+      reloginMessage: 'please-relogin',
+      run: async () => { throw new StreamAuthError(401) },
+    }),
+    (err: Error) => {
+      assert.equal(err.message, 'too many requests')
+      assert.equal(err.name, 'AuthRefreshRateLimitedError')
+      return true
+    },
+  )
+})
+
+test('a short Retry-After is honored with one delayed retry that succeeds', async () => {
+  const { store } = installBrowser()
+  store.weknora_refresh_token = 'rt-live'
+  store.weknora_token = 'expired'
+  let calls = 0
+  const refresh = async () => {
+    calls += 1
+    if (calls === 1) {
+      return { success: false, message: 'too many requests', retryable: true, retryAfterSeconds: 0.01 }
+    }
+    return { success: true, data: { token: 'access-2', refreshToken: 'rt-2' } }
+  }
+  const token = await refreshAccessTokenShared({ refresh })
+  assert.equal(token, 'access-2')
+  assert.equal(store.weknora_token, 'access-2')
+  assert.equal(store.weknora_refresh_token, 'rt-2')
+  assert.equal(calls, 2)
+})
+
+test('a long Retry-After fails fast without retrying, keeping the session', async () => {
+  const { store, location } = installBrowser()
+  store.weknora_refresh_token = 'rt-live'
+  store.weknora_token = 'expired'
+  let calls = 0
+  const refresh = async () => {
+    calls += 1
+    return { success: false, message: 'too many requests', retryable: true, retryAfterSeconds: 60 }
+  }
+  await assert.rejects(() => refreshAccessTokenShared({ refresh }), /too many requests/)
+  assert.equal(calls, 1, 'a minute-long wait must not block the request inline')
+  assert.equal(store.weknora_refresh_token, 'rt-live')
+  assert.equal(location.href, 'http://localhost/chat')
+})
+
+test('a retry that is still rate-limited surfaces the rate-limit error', async () => {
+  const { store } = installBrowser()
+  store.weknora_refresh_token = 'rt-live'
+  store.weknora_token = 'expired'
+  let calls = 0
+  const refresh = async () => {
+    calls += 1
+    return { success: false, message: 'too many requests', retryable: true, retryAfterSeconds: 0.01 }
+  }
+  await assert.rejects(
+    () => refreshAccessTokenShared({ refresh }),
+    (err: Error) => err.name === 'AuthRefreshRateLimitedError',
+  )
+  assert.equal(calls, 2, 'exactly one inline retry')
+  assert.equal(store.weknora_refresh_token, 'rt-live')
 })

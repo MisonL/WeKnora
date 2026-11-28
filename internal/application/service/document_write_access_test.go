@@ -104,6 +104,15 @@ func (r *documentChunkSpy) DeleteChunksByKnowledgeID(ctx context.Context, tenant
 	return r.ChunkRepository.DeleteChunksByKnowledgeID(ctx, tenant, id)
 }
 
+// The bulk refund now runs inside the delete it settles, so this spy forwards
+// it (and counts it as a write) instead of letting the embedded fake answer.
+func (r *documentChunkSpy) SettleBulkKnowledgeRefunds(
+	ctx context.Context, tenant uint64, knowledgeIDs []string,
+) (*types.VectorRefundSettlement, error) {
+	r.writes++
+	return r.ChunkRepository.SettleBulkKnowledgeRefunds(ctx, tenant, knowledgeIDs)
+}
+
 func (r *documentChunkSpy) SaveChunkRevision(
 	ctx context.Context,
 	chunk *types.Chunk,
@@ -193,6 +202,8 @@ func newDocumentWriteFixture(t *testing.T) *documentWriteFixture {
 			&types.KnowledgeTag{},
 			&types.KnowledgeTagRelation{},
 			&types.ChunkRevision{},
+			// The delete path settles the storage refund in the same call now.
+			&types.Tenant{},
 		),
 	)
 	repo := &documentKnowledgeSpy{KnowledgeRepository: repository.NewKnowledgeRepository(db)}
@@ -243,6 +254,9 @@ func newDocumentWriteFixture(t *testing.T) *documentWriteFixture {
 		require.NoError(t, db.Create(row).Error)
 	}
 	require.NoError(t, db.Create(&types.KnowledgeTag{ID: "tag", TenantID: 7, KnowledgeBaseID: "kb", Name: "tag"}).Error)
+	// The refund moves the real meter row inside the settlement transaction, so
+	// the deletion paths need a tenant to pay.
+	require.NoError(t, db.Create(&types.Tenant{ID: 7, StorageUsed: 100}).Error)
 	graph, files, tenants := &documentGraphSpy{}, &documentFileSpy{}, &documentTenantSpy{}
 	chunks := &chunkService{chunkRepository: chunkRepo, knowledgeRepo: repo, kbRepository: documentKBRepo{lookup: kbs}}
 	svc := &knowledgeService{
@@ -497,7 +511,9 @@ func TestDeleteTaskRetriesAfterPartialCleanupAndAlreadyDeletedRows(t *testing.T)
 	f.files.beforeDelete = func() { _, err := f.repo.GetKnowledgeByID(f.ctx, 7, "doc"); require.Error(t, err) }
 	require.NoError(t, f.svc.ProcessKnowledgeListDelete(context.Background(), task))
 	require.Equal(t, []string{"local://doc"}, f.files.deleted)
-	require.Equal(t, []int64{-5}, f.tenants.adjustments)
+	var tenant types.Tenant
+	require.NoError(t, f.db.First(&tenant, 7).Error)
+	require.Equal(t, int64(95), tenant.StorageUsed, "the bulk settlement pays the knowledge ledger (5) to the meter")
 	// A completed task does not need live KB metadata or current user grants.
 	delete(f.kbs.values, "kb")
 	writes, calls := f.repo.writes, f.graph.calls
@@ -657,4 +673,44 @@ func TestDocumentWritesRejectMoveInProgress(t *testing.T) {
 		require.Equal(t, 409, appErr.HTTPCode)
 	}
 	f.requireNoWrites(t)
+}
+
+// A delete task retried after an earlier attempt soft-deleted the rows but
+// failed before the refund cannot plan those rows any more (the plan skips
+// tombstones). The task-level settlement still pays their ledger, so the bytes
+// are not stranded on the tombstone.
+func TestDeleteTaskSettlesLedgerOfRowsAnEarlierAttemptDeleted(t *testing.T) {
+	f := newDocumentWriteFixture(t)
+	require.NoError(t, f.db.Delete(&types.Knowledge{}, "id = ?", "doc").Error)
+
+	task := deleteDocumentTask(
+		t,
+		types.KnowledgeListDeletePayload{
+			TenantID: 7, KnowledgeBaseID: "kb", KnowledgeIDs: []string{"doc"},
+			SettleRefundOnRetry: true,
+		},
+	)
+	require.NoError(t, f.svc.ProcessKnowledgeListDelete(context.Background(), task))
+
+	var tenant types.Tenant
+	require.NoError(t, f.db.First(&tenant, 7).Error)
+	require.Equal(t, int64(95), tenant.StorageUsed, "the tombstone's ledger is still refunded")
+}
+
+// A task queued by an older release does not promise the new ledger semantics:
+// its worker refunded without zeroing the tombstone, so re-settling a
+// redelivered task would pay the same bytes twice.
+func TestDeleteTaskLeavesUnmarkedPayloadTombstonesAlone(t *testing.T) {
+	f := newDocumentWriteFixture(t)
+	require.NoError(t, f.db.Delete(&types.Knowledge{}, "id = ?", "doc").Error)
+
+	task := deleteDocumentTask(
+		t,
+		types.KnowledgeListDeletePayload{TenantID: 7, KnowledgeBaseID: "kb", KnowledgeIDs: []string{"doc"}},
+	)
+	require.NoError(t, f.svc.ProcessKnowledgeListDelete(context.Background(), task))
+
+	var tenant types.Tenant
+	require.NoError(t, f.db.First(&tenant, 7).Error)
+	require.Equal(t, int64(100), tenant.StorageUsed, "an unmarked payload settles nothing")
 }

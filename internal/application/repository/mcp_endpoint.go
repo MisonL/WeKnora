@@ -60,7 +60,7 @@ func (r *mcpEndpointRepository) ListByTenant(ctx context.Context, tenantID uint6
 }
 
 func (r *mcpEndpointRepository) Update(ctx context.Context, ep *types.MCPEndpoint) error {
-	return r.db.WithContext(ctx).Save(ep).Error
+	return r.db.WithContext(ctx).Omit(omitSoftDeletedOnUpdate...).Save(ep).Error
 }
 
 func (r *mcpEndpointRepository) Delete(ctx context.Context, tenantID uint64, id string) error {
