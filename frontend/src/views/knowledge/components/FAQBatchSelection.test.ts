@@ -2,6 +2,8 @@ import assert from 'node:assert/strict'
 import test, { type TestContext } from 'node:test'
 import * as vue from 'vue'
 import { fixture, flush } from '../../../test-utils/vueFixture.ts'
+import { stripFormulaMarker } from '../../../utils/faqCsvText.ts'
+import { parseBooleanField, spreadsheetEntryFields } from '../../../utils/faqSpreadsheet.ts'
 
 function entry(id: number, tag_id = 1) {
   return { id, tag_id, standard_question: `Question ${id}`, is_enabled: id % 2 === 0, answers: ['Answer'] }
@@ -31,6 +33,11 @@ async function setup(t: TestContext, permission = 'admin') {
       canManageKB: () => access.permission === 'admin',
     }) },
     '@/stores/chatResources': { useChatResourcesStore: () => ({ rawKnowledgeBases: [], async ensureKnowledgeBases() {} }) },
+    '@/utils': { FAQ_IMPORT_MAX_ENTRIES: 1000 },
+    '@/utils/faqCsvText': { stripFormulaMarker },
+    '@/utils/faqSpreadsheet': { parseBooleanField, spreadsheetEntryFields },
+    '@/utils/protectedFileAccess': { buildProtectedFileRequest: () => null },
+    '@/utils/protectedResource': { responseFileName: () => 'file.csv' },
     '@/stores/ui': { useUIStore: () => ({ clearSelectedTagIds() {}, toggleSelectedTagId() {} }) },
     '@/api/knowledge-base': {
       listFAQEntries,

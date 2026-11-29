@@ -518,7 +518,12 @@ func Logger() gin.HandlerFunc {
 
 		// 读取响应体
 		responseBodyStr := ""
-		if responseBody.Len() > 0 {
+		// net/http's redirect body spells out the Location URL, and callers such
+		// as the OIDC callback carry session tokens in it. The status line
+		// already records what happened; the body must not reach the log.
+		if statusCode >= 300 && statusCode < 400 {
+			responseBodyStr = ""
+		} else if responseBody.Len() > 0 {
 			contentType := c.Writer.Header().Get("Content-Type")
 			if strings.Contains(contentType, "text/event-stream") {
 				responseBodyStr = "[SSE流式响应，已跳过]"

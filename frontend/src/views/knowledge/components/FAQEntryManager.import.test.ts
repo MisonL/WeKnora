@@ -9,6 +9,8 @@ import ts from 'typescript'
 import * as Vue from 'vue'
 import Papa from 'papaparse'
 import * as XLSX from 'xlsx'
+import { stripFormulaMarker } from '../../../utils/faqCsvText.ts'
+import { parseBooleanField, spreadsheetEntryFields } from '../../../utils/faqSpreadsheet.ts'
 
 const require = createRequire(import.meta.url)
 const filename = fileURLToPath(new URL('./FAQEntryManager.vue', import.meta.url))
@@ -38,6 +40,11 @@ function fixture() {
       if (id === 'vue-router') return { useRouter: () => ({}) }
       if (id === 'tdesign-vue-next') return { MessagePlugin: { warning() {}, error() {}, success() {} } }
       if (id === '@/api/knowledge-base') return api
+      if (id === '@/utils') return { FAQ_IMPORT_MAX_ENTRIES: 1000 }
+      if (id === '@/utils/faqCsvText') return { stripFormulaMarker }
+      if (id === '@/utils/faqSpreadsheet') return { parseBooleanField, spreadsheetEntryFields }
+      if (id === '@/utils/protectedFileAccess') return { buildProtectedFileRequest: () => null }
+      if (id === '@/utils/protectedResource') return { responseFileName: () => 'file.csv' }
       if (id === '@/stores/auth') return { useAuthStore: () => ({ hasRole: () => true }) }
       if (id === '@/stores/organization') return { useOrganizationStore: () => ({ sharedKnowledgeBases: [] }) }
       if (id === '@/stores/chatResources') return { useChatResourcesStore: () => ({ rawKnowledgeBases: [] }) }

@@ -38,6 +38,30 @@ func TestAPIErrorCarriesRetryAfter(t *testing.T) {
 	}
 }
 
+// The FAQ export gate answers 429 when another export is already running and
+// names its wait in Retry-After; the export path must keep that hint.
+func TestFAQExportKeepsRetryAfter(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Retry-After", "9")
+		w.WriteHeader(http.StatusTooManyRequests)
+		_, _ = w.Write([]byte(`{"success":false,"error":{"code":1006,"message":"one export at a time"}}`))
+	}))
+	defer srv.Close()
+
+	c := NewClient(srv.URL)
+	_, err := c.ExportFAQEntriesJSON(context.Background(), "kb-1")
+	if err == nil {
+		t.Fatal("a 429 must be an error")
+	}
+	apiErr, ok := err.(*APIError)
+	if !ok {
+		t.Fatalf("error is %T, want *APIError", err)
+	}
+	if apiErr.RetryAfter != 9 {
+		t.Fatalf("RetryAfter = %d, want 9", apiErr.RetryAfter)
+	}
+}
+
 // A response without the header, or with the HTTP-date form, leaves the hint
 // at zero so callers know they have to choose their own wait.
 func TestParseRetryAfterIgnoresUnusableValues(t *testing.T) {

@@ -495,8 +495,8 @@ type KnowledgeListDeletePayload struct {
 	// semantics: in a mixed-version window an older worker refunds without
 	// zeroing the ledger, so re-settling its tombstone would pay twice and the
 	// row cannot tell the two cases apart.
-	SettleRefundOnRetry bool `json:"settle_refund_on_retry,omitempty"`
-	Language        string        `json:"language,omitempty"`
+	SettleRefundOnRetry bool   `json:"settle_refund_on_retry,omitempty"`
+	Language            string `json:"language,omitempty"`
 }
 
 // KnowledgeListReparsePayload represents the batch knowledge reparse task payload

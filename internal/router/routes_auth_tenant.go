@@ -228,13 +228,14 @@ func RegisterMyCredentialVaultRoutes(r *gin.RouterGroup, h *handler.CredentialVa
 
 // RegisterAuthRoutes registers authentication routes
 func RegisterAuthRoutes(r *gin.RouterGroup, handler *handler.AuthHandler, g *rbacGuards) {
-	r.POST("/auth/register", handler.Register)
 	// Share-link surfaces are unauthenticated and accept a plaintext
 	// token from the caller; rate-limit by IP to bound brute-force /
-	// enumeration / abuse traffic. Limiter is shared across both
+	// enumeration / abuse traffic. Limiter is shared across these
 	// endpoints (see middleware/auth_public_ratelimit.go) so total
-	// budget per IP is intuitive.
+	// budget per IP is intuitive. Registration joins the same bucket:
+	// every request costs a bcrypt hash and a tenant/user write.
 	publicAuthRL := middleware.PublicAuthRateLimit()
+	r.POST("/auth/register", publicAuthRL, handler.Register)
 	r.POST("/auth/register-by-invite", publicAuthRL, handler.RegisterByInvite)
 	r.POST("/auth/invitations/lookup", publicAuthRL, handler.LookupInvitationByToken)
 	// /auth/login accepts a credential guess from an unauthenticated caller

@@ -381,9 +381,6 @@ func (c *Client) exportFAQEntries(ctx context.Context, knowledgeBaseID, format s
 		return nil, err
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, newAPIError(resp.StatusCode, readErrorBody(resp.Body))
-	}
 
 	// The body of a refused export is the server's JSON error, not entries. A
 	// caller that saved it would later import the error as CSV/JSON content.

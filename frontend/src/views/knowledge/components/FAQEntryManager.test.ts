@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict'
 import test, { type TestContext } from 'node:test'
 import { fixture, flush } from '../../../test-utils/vueFixture'
+import { stripFormulaMarker } from '../../../utils/faqCsvText.ts'
+import { parseBooleanField, spreadsheetEntryFields } from '../../../utils/faqSpreadsheet.ts'
 
 interface FakeEntry {
   id: string
@@ -54,6 +56,11 @@ function setup(t: TestContext) {
           rawKnowledgeBases: [],
         }),
       },
+      '@/utils': { FAQ_IMPORT_MAX_ENTRIES: 1000 },
+      '@/utils/faqCsvText': { stripFormulaMarker },
+      '@/utils/faqSpreadsheet': { parseBooleanField, spreadsheetEntryFields },
+      '@/utils/protectedFileAccess': { buildProtectedFileRequest: () => null },
+      '@/utils/protectedResource': { responseFileName: () => 'file.csv' },
       '@/stores/ui': {
         useUIStore: () => ({
           clearSelectedTagIds() {},

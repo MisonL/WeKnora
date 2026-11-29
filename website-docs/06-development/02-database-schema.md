@@ -108,7 +108,10 @@ migrations/
 | 000134 | `tenants.default_settings`（JSONB），保存空间默认模型 ID；未设置时保留部署默认回退行为 |
 | 000135 | PostgreSQL 的 `audit_logs.actor_user_id` 由 36 扩展为 64 字符 |
 | 000136 | `credential_vault_items` 记录个人保存的站点账号、适用域名和加密密码 |
-| 000137 | IM 用户会话唯一索引只约束用户模式记录，允许同一用户建立多个线程映射 |
+| 000137 | `users.oidc_issuer`/`oidc_subject` 与 `uq_users_oidc_identity` 唯一索引，OIDC 身份绑定 |
+| 000138 | `auth_tokens.reuse_mark`，记录 refresh token 轮换后的复用检测标记 |
+| 000139 | `chunks.vector_refunded_at`，向量退款结算的一次性标记 |
+| 000140 | IM 用户会话唯一索引只约束用户模式记录，允许同一用户建立多个线程映射 |
 
 SQLite 版本号独立演进，不能与 PostgreSQL 数字一一对应：
 
@@ -142,7 +145,10 @@ SQLite 版本号独立演进，不能与 PostgreSQL 数字一一对应：
 | 000048–000050 | 自动化执行时长、模型覆盖、助手执行（对应 000131–000133） |
 | 000051 | `tenants.default_settings`（TEXT，存储 JSON；对应 000134） |
 | 000052 | 个人凭据表（对应 PostgreSQL 000136） |
-| 000053 | 用户模式与线程模式 IM 会话索引（对应 PostgreSQL 000137） |
+| 000053 | `users.oidc_issuer`/`oidc_subject` 与唯一索引，OIDC 身份绑定（对应 PostgreSQL 000137） |
+| 000054 | refresh token 复用检测标记（对应 PostgreSQL 000138） |
+| 000055 | 向量退款结算标记（对应 PostgreSQL 000139） |
+| 000056 | 用户模式与线程模式 IM 会话索引（对应 PostgreSQL 000140） |
 
 PostgreSQL 的 000099、000112、000115、000118、000123、000135 没有 SQLite 对应版本。
 

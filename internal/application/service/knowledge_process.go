@@ -519,6 +519,14 @@ func (s *knowledgeService) failKnowledgeAfterSwapCleanup(
 		}
 	}
 	if previousStorageSize > 0 && tenantInfo != nil {
+		// The row's ledger still names bytes this attempt destroyed. Clear it in
+		// the same breath as the meter refund, or a later delete pays the same
+		// bytes out of the ledger a second time.
+		if s.repo != nil {
+			if ledgerErr := s.repo.SetKnowledgeStorageSize(ctx, knowledge.TenantID, knowledge.ID, 0); ledgerErr != nil {
+				logger.Errorf(ctx, "Clear knowledge storage ledger failed after chunk swap error: %v", ledgerErr)
+			}
+		}
 		tenantInfo.StorageUsed = max(int64(0), tenantInfo.StorageUsed-previousStorageSize)
 		if s.tenantRepo != nil {
 			if adjErr := s.tenantRepo.AdjustStorageUsed(ctx, tenantInfo.ID, -previousStorageSize); adjErr != nil {
@@ -1068,15 +1076,17 @@ func (s *knowledgeService) processChunks(ctx context.Context,
 		return nil
 	}
 	ledgerRecorded := false
+	ledgerDelta := int64(0)
 	if persisted {
 		// The full-row save does not write the ledger; record the bytes this
 		// indexing attempt billed as its own column write. A skipped save means
 		// the row belongs to a replacement, which re-bills the content itself.
-		// A reparse adds its bytes to what the row still holds (the swap keeps the
-		// previous total), a fresh document starts at zero; the tenant meter then
-		// moves by exactly this amount.
-		claimedStorageSize := previousStorageSize + totalStorageSize
-		ledgerErr := s.repo.SetKnowledgeStorageSize(ctx, knowledge.TenantID, knowledge.ID, claimedStorageSize)
+		// The old chunks and vectors were destroyed at the start of this attempt,
+		// so the ledger describes the replacement alone: a retry of the same
+		// attempt sees its own billing on the row and writes the same value, and
+		// the tenant meter moves by the difference from what it replaced.
+		ledgerDelta = totalStorageSize - previousStorageSize
+		ledgerErr := s.repo.SetKnowledgeStorageSize(ctx, knowledge.TenantID, knowledge.ID, totalStorageSize)
 		if ledgerErr != nil {
 			// The text vectors are already in the index. Completing the parse
 			// without the ledger would leave bytes that no refund path can ever
@@ -1093,9 +1103,11 @@ func (s *knowledgeService) processChunks(ctx context.Context,
 	// the meter for bytes no ledger can ever refund, which would over-bill the
 	// workspace with no path back.
 	if persisted && ledgerRecorded {
-		tenantInfo.StorageUsed += totalStorageSize
-		if err := s.tenantRepo.AdjustStorageUsed(ctx, tenantInfo.ID, totalStorageSize); err != nil {
-			logger.GetLogger(ctx).WithField("error", err).Errorf("processChunks update tenant storage used failed")
+		if ledgerDelta != 0 {
+			tenantInfo.StorageUsed += ledgerDelta
+			if err := s.tenantRepo.AdjustStorageUsed(ctx, tenantInfo.ID, ledgerDelta); err != nil {
+				logger.GetLogger(ctx).WithField("error", err).Errorf("processChunks update tenant storage used failed")
+			}
 		}
 	} else if totalStorageSize > 0 {
 		logger.GetLogger(ctx).Warnf(
