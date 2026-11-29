@@ -155,6 +155,9 @@ func (s *knowledgeBaseService) CreateKnowledgeBase(ctx context.Context,
 		kb.CreatorID = uid
 	}
 	kb.EnsureDefaults()
+	if err := kb.ChunkingConfig.Validate(); err != nil {
+		return nil, fmt.Errorf("invalid chunking configuration: %w", err)
+	}
 	applyTenantDefaultStorageProvider(ctx, kb)
 	if err := s.applyAndValidateStorageBackend(ctx, kb); err != nil {
 		return nil, err
@@ -629,6 +632,9 @@ func (s *knowledgeBaseService) UpdateKnowledgeBase(ctx context.Context,
 	kb.Name = name
 	kb.Description = description
 	if config != nil {
+		if err := config.ChunkingConfig.Validate(); err != nil {
+			return nil, fmt.Errorf("invalid chunking configuration: %w", err)
+		}
 		kb.ChunkingConfig = config.ChunkingConfig
 		// Replaced only when the request carried one, so a caller that does not
 		// know about the image settings cannot wipe them.

@@ -91,6 +91,10 @@ type qaQueue struct {
 	// Enforced via Redis INCR/DECR on RedisKeyGlobalGate.
 	globalMaxWorkers int
 
+	// gateRenewInterval overrides the global gate heartbeat interval in tests;
+	// zero uses half of globalGateTTL.
+	gateRenewInterval time.Duration
+
 	// metrics
 	activeWorkers  atomic.Int64
 	totalEnqueued  atomic.Int64
@@ -363,6 +367,17 @@ redis.call('DECR', key)
 return 0
 `)
 
+// globalGateReleaseScript decrements only a live positive counter. A plain
+// DECR after the key expired recreates it at -1 with no TTL, and that negative
+// drift permanently admits extra workers.
+var globalGateReleaseScript = redis.NewScript(`
+local value = tonumber(redis.call('GET', KEYS[1]))
+if value and value > 0 then
+    return redis.call('DECR', KEYS[1])
+end
+return 0
+`)
+
 // acquireGlobalGate blocks until a global concurrency slot is available.
 // The returned release function decrements only a confirmed acquisition: the
 // no-limit path and a canceled request return a no-op (or nil), so a deferred
@@ -393,7 +408,7 @@ func (q *qaQueue) acquireGlobalGate(ctx context.Context) (release func(), ok boo
 			return nil, false, err
 		}
 		if result == 1 {
-			return q.releaseGlobalGate, true, nil
+			return q.holdGlobalGate(), true, nil
 		}
 
 		// Global limit reached — wait and retry.
@@ -405,12 +420,45 @@ func (q *qaQueue) acquireGlobalGate(ctx context.Context) (release func(), ok boo
 	}
 }
 
-// releaseGlobalGate decrements the global active-worker counter.
+// holdGlobalGate keeps an acquired slot's TTL alive for as long as the turn
+// runs. The acquire script sets the TTL once; a turn longer than that TTL
+// (default IM QA timeout is longer than globalGateTTL) would let the counter
+// expire and admit a second worker at the limit. The returned release stops
+// the heartbeat and hands the slot back exactly once.
+func (q *qaQueue) holdGlobalGate() func() {
+	stop := make(chan struct{})
+	var once sync.Once
+	interval := q.gateRenewInterval
+	if interval <= 0 {
+		interval = globalGateTTL / 2
+	}
+	go func() {
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-stop:
+				return
+			case <-ticker.C:
+				q.redis.PExpire(context.Background(), RedisKeyGlobalGate, globalGateTTL)
+			}
+		}
+	}()
+	return func() {
+		once.Do(func() {
+			close(stop)
+			q.releaseGlobalGate()
+		})
+	}
+}
+
+// releaseGlobalGate decrements the global active-worker counter, never below
+// zero (see globalGateReleaseScript).
 func (q *qaQueue) releaseGlobalGate() {
 	if q.globalMaxWorkers <= 0 || q.redis == nil {
 		return
 	}
-	q.redis.Decr(context.Background(), RedisKeyGlobalGate)
+	globalGateReleaseScript.Run(context.Background(), q.redis, []string{RedisKeyGlobalGate})
 }
 
 // ── Redis global per-user counting ──────────────────────────────────────────

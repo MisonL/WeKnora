@@ -76,6 +76,8 @@ var sensitiveJSONFieldNames = []string{
 	"app_password", "access_key_id", "access_key", "secret_access_key",
 	"secret_id", "api_token", "mineru_api_key", "mineru_server_api_key",
 	"paddleocr_vl_cloud_token", "invite_url", "registration_url",
+	// The bootstrap administrator secret sent with POST /auth/register.
+	"bootstrap_token",
 }
 
 // sensitiveJSONWholeValueKeys replace the entire subtree, not just a scalar:

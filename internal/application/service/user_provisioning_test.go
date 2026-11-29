@@ -254,6 +254,7 @@ func TestUserServiceRegisterPromotesBootstrapSystemAdmin(t *testing.T) {
 
 	t.Run("promotes matching email case-insensitively when no system admin exists", func(t *testing.T) {
 		t.Setenv(BootstrapSystemAdminEmailEnv, "  Admin@Example.com ")
+		t.Setenv(BootstrapSystemAdminTokenEnv, "bootstrap-secret")
 		repo := newBootstrapUserRepo(t)
 		svc := &userService{userRepo: repo, tenantService: &provisioningTenantService{}}
 
@@ -261,6 +262,7 @@ func TestUserServiceRegisterPromotesBootstrapSystemAdmin(t *testing.T) {
 			Username:           "admin",
 			Email:              "admin@example.com",
 			Password:           "password123",
+			BootstrapToken:     "bootstrap-secret",
 			TenantProvisioning: types.TenantProvisioningTenantless,
 		})
 		if err != nil {
@@ -275,6 +277,52 @@ func TestUserServiceRegisterPromotesBootstrapSystemAdmin(t *testing.T) {
 		}
 		if !stored.IsSystemAdmin {
 			t.Fatal("expected persisted user row to have is_system_admin=true")
+		}
+	})
+
+	// The email is a claim typed at sign-up and nothing verifies it, so the
+	// matching address alone must not grant administrator: whoever registers it
+	// first would win. The shared bootstrap token is the proof, and without it
+	// the promotion must not happen.
+	t.Run("refuses a matching email without the bootstrap token", func(t *testing.T) {
+		t.Setenv(BootstrapSystemAdminEmailEnv, "admin@example.com")
+		t.Setenv(BootstrapSystemAdminTokenEnv, "bootstrap-secret")
+		repo := newBootstrapUserRepo(t)
+		svc := &userService{userRepo: repo, tenantService: &provisioningTenantService{}}
+
+		user, err := svc.Register(ctx, &types.RegisterRequest{
+			Username:           "admin",
+			Email:              "admin@example.com",
+			Password:           "password123",
+			TenantProvisioning: types.TenantProvisioningTenantless,
+		})
+		if err != nil {
+			t.Fatalf("Register failed: %v", err)
+		}
+		if user.IsSystemAdmin {
+			t.Fatal("a matching email without the bootstrap token must not be promoted")
+		}
+	})
+
+	// The token itself must match: a wrong guess is the same as no guess.
+	t.Run("refuses a wrong bootstrap token", func(t *testing.T) {
+		t.Setenv(BootstrapSystemAdminEmailEnv, "admin@example.com")
+		t.Setenv(BootstrapSystemAdminTokenEnv, "bootstrap-secret")
+		repo := newBootstrapUserRepo(t)
+		svc := &userService{userRepo: repo, tenantService: &provisioningTenantService{}}
+
+		user, err := svc.Register(ctx, &types.RegisterRequest{
+			Username:           "admin",
+			Email:              "admin@example.com",
+			Password:           "password123",
+			BootstrapToken:     "wrong",
+			TenantProvisioning: types.TenantProvisioningTenantless,
+		})
+		if err != nil {
+			t.Fatalf("Register failed: %v", err)
+		}
+		if user.IsSystemAdmin {
+			t.Fatal("a wrong bootstrap token must not be promoted")
 		}
 	})
 
@@ -328,6 +376,7 @@ func TestUserServiceRegisterPromotesBootstrapSystemAdmin(t *testing.T) {
 
 	t.Run("fails closed when ListSystemAdmins returns an error", func(t *testing.T) {
 		t.Setenv(BootstrapSystemAdminEmailEnv, "admin@example.com")
+		t.Setenv(BootstrapSystemAdminTokenEnv, "bootstrap-secret")
 		repo := &provisioningUserRepo{listAdminErr: errors.New("db unavailable")}
 		svc := &userService{userRepo: repo, tenantService: &provisioningTenantService{}}
 
@@ -335,6 +384,7 @@ func TestUserServiceRegisterPromotesBootstrapSystemAdmin(t *testing.T) {
 			Username:           "admin",
 			Email:              "admin@example.com",
 			Password:           "password123",
+			BootstrapToken:     "bootstrap-secret",
 			TenantProvisioning: types.TenantProvisioningTenantless,
 		})
 		if err != nil {

@@ -5,6 +5,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
+	"github.com/Tencent/WeKnora/internal/uploadgate"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 )
@@ -86,9 +87,9 @@ func TestAdmitUploadRefusesBeyondTheSlotCount(t *testing.T) {
 	b.release()
 	c.release()
 
-	require.Equal(t, int64(0), uploadInflight.Load())
-	require.Equal(t, int64(0), uploadInflightBytes.Load())
-	require.Equal(t, int64(0), uploadBigInflight.Load())
+	require.Equal(t, int64(0), uploadgate.Inflight())
+	require.Equal(t, int64(0), uploadgate.InflightBytes())
+	require.Equal(t, int64(0), uploadgate.BigInflight())
 }
 
 // A deferred release plus an early-return release must not double-subtract: a
@@ -101,8 +102,8 @@ func TestUploadSlotReleaseIsIdempotent(t *testing.T) {
 	slot.release()
 	slot.release()
 
-	require.Equal(t, int64(0), uploadInflight.Load())
-	require.Equal(t, int64(0), uploadInflightBytes.Load())
+	require.Equal(t, int64(0), uploadgate.Inflight())
+	require.Equal(t, int64(0), uploadgate.InflightBytes())
 }
 
 // The admission decision is made before the body is read, so it can only use

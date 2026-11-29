@@ -3,6 +3,7 @@ package types
 import (
 	"database/sql/driver"
 	"encoding/json"
+	"fmt"
 	"log"
 	"strings"
 	"time"
@@ -305,6 +306,49 @@ type ChunkingConfig struct {
 	Languages []string `yaml:"languages,omitempty" json:"languages,omitempty" extensions:"x-agent,x-agent-maximum=20"`
 	// TableMetadataInstructions is extra guidance for CSV and Excel summaries. The output format stays fixed.
 	TableMetadataInstructions string `yaml:"table_metadata_instructions,omitempty" json:"table_metadata_instructions,omitempty" extensions:"x-agent,x-agent-detail,x-agent-max-bytes=4000"`
+}
+
+// Documented bounds for the chunking fields. They match the OpenAPI schema on
+// ChunkingConfig; until they were enforced here, only the schema said so and a
+// stored configuration could exceed every splitter assumption.
+const (
+	ChunkSizeMin       = 100
+	ChunkSizeMax       = 10000
+	ChunkOverlapMin    = 0
+	ChunkOverlapMax    = 5000
+	ParentChunkSizeMin = 1
+	ParentChunkSizeMax = 20000
+	ChildChunkSizeMin  = 1
+	ChildChunkSizeMax  = 10000
+	TokenLimitMin      = 0
+	TokenLimitMax      = 100000
+	ChunkSeparatorsMax = 20
+)
+
+// Validate rejects a chunking configuration outside the documented bounds.
+// Zero keeps meaning "use the server default" for the size fields, so only
+// non-zero values are range-checked there; overlap and token limit treat zero
+// as meaningful and are checked from zero.
+func (c ChunkingConfig) Validate() error {
+	if c.ChunkSize != 0 && (c.ChunkSize < ChunkSizeMin || c.ChunkSize > ChunkSizeMax) {
+		return fmt.Errorf("chunk_size must be between %d and %d (got %d)", ChunkSizeMin, ChunkSizeMax, c.ChunkSize)
+	}
+	if c.ChunkOverlap < ChunkOverlapMin || c.ChunkOverlap > ChunkOverlapMax {
+		return fmt.Errorf("chunk_overlap must be between %d and %d (got %d)", ChunkOverlapMin, ChunkOverlapMax, c.ChunkOverlap)
+	}
+	if c.ParentChunkSize != 0 && (c.ParentChunkSize < ParentChunkSizeMin || c.ParentChunkSize > ParentChunkSizeMax) {
+		return fmt.Errorf("parent_chunk_size must be between %d and %d (got %d)", ParentChunkSizeMin, ParentChunkSizeMax, c.ParentChunkSize)
+	}
+	if c.ChildChunkSize != 0 && (c.ChildChunkSize < ChildChunkSizeMin || c.ChildChunkSize > ChildChunkSizeMax) {
+		return fmt.Errorf("child_chunk_size must be between %d and %d (got %d)", ChildChunkSizeMin, ChildChunkSizeMax, c.ChildChunkSize)
+	}
+	if c.TokenLimit < TokenLimitMin || c.TokenLimit > TokenLimitMax {
+		return fmt.Errorf("token_limit must be between %d and %d (got %d)", TokenLimitMin, TokenLimitMax, c.TokenLimit)
+	}
+	if len(c.Separators) > ChunkSeparatorsMax {
+		return fmt.Errorf("separators must contain at most %d entries (got %d)", ChunkSeparatorsMax, len(c.Separators))
+	}
+	return nil
 }
 
 // defaultParserEngineByType maps file types the builtin/simple engines cannot

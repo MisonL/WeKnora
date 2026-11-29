@@ -243,6 +243,13 @@ type RegisterRequest struct {
 	Email    string `json:"email"    binding:"required,email"`
 	Password string `json:"password" binding:"required,min=6"`
 
+	// BootstrapToken proves the registrant holds the deployment's bootstrap
+	// secret (WEKNORA_BOOTSTRAP_SYSTEM_ADMIN_TOKEN). Nothing verifies that the
+	// registrant owns the bootstrap email, so the matching address alone must
+	// not grant platform administrator: whoever registered it first would win.
+	// Empty when the deployment does not bootstrap an administrator this way.
+	BootstrapToken string `json:"bootstrap_token,omitempty"`
+
 	// TenantProvisioning is server-controlled registration context. It is
 	// deliberately excluded from JSON so a public caller cannot choose its
 	// own tenancy semantics. Empty preserves the historical behaviour and is

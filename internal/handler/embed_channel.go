@@ -311,6 +311,19 @@ func (h *EmbedChannelHandler) IssuePreviewSession(c *gin.Context) {
 	})
 }
 
+// embedSmallJSONMaxBytes caps every visitor JSON body that is not a chat turn:
+// events, suggestions, approvals, prompt and OAuth resolutions. All of them
+// carry a handful of short strings, and all of them are anonymous (the publish
+// token is public), so an uncapped body is a free way to make one request
+// buffer as much memory as the process will surrender.
+const embedSmallJSONMaxBytes int64 = 64 << 10
+
+// limitEmbedVisitorBody caps a small anonymous embed body before any handler
+// reads it.
+func limitEmbedVisitorBody(c *gin.Context) {
+	limitJSONBody(c, embedSmallJSONMaxBytes)
+}
+
 func (h *EmbedChannelHandler) ExchangeEmbedSession(c *gin.Context) {
 	ctx := c.Request.Context()
 	ch, ok := middleware.EmbedChannelFromContext(ctx)
@@ -489,6 +502,7 @@ func (h *EmbedChannelHandler) EmbedDeleteSession(c *gin.Context) {
 }
 
 func (h *EmbedChannelHandler) EmbedEnsureMessageSuggestions(c *gin.Context) {
+	limitEmbedVisitorBody(c)
 	if err := h.ensureEmbedSession(c); err != nil {
 		return
 	}
@@ -517,6 +531,7 @@ func (h *EmbedChannelHandler) EmbedGetMessageSuggestions(c *gin.Context) {
 }
 
 func (h *EmbedChannelHandler) EmbedRecordSuggestionEvent(c *gin.Context) {
+	limitEmbedVisitorBody(c)
 	if err := h.ensureEmbedSession(c); err != nil {
 		return
 	}
@@ -528,6 +543,7 @@ func (h *EmbedChannelHandler) EmbedRecordSuggestionEvent(c *gin.Context) {
 }
 
 func (h *EmbedChannelHandler) EmbedResolveMCPOAuth(c *gin.Context) {
+	limitEmbedVisitorBody(c)
 	if err := h.ensureEmbedSession(c); err != nil {
 		return
 	}
@@ -539,6 +555,7 @@ func (h *EmbedChannelHandler) EmbedResolveMCPOAuth(c *gin.Context) {
 }
 
 func (h *EmbedChannelHandler) EmbedCancelMCPOAuth(c *gin.Context) {
+	limitEmbedVisitorBody(c)
 	if err := h.ensureEmbedSession(c); err != nil {
 		return
 	}
@@ -550,6 +567,7 @@ func (h *EmbedChannelHandler) EmbedCancelMCPOAuth(c *gin.Context) {
 }
 
 func (h *EmbedChannelHandler) EmbedMCPOAuthAuthorizeURL(c *gin.Context) {
+	limitEmbedVisitorBody(c)
 	if err := h.ensureEmbedSession(c); err != nil {
 		return
 	}
@@ -572,6 +590,7 @@ func (h *EmbedChannelHandler) EmbedMCPOAuthStatus(c *gin.Context) {
 }
 
 func (h *EmbedChannelHandler) EmbedResolveToolApproval(c *gin.Context) {
+	limitEmbedVisitorBody(c)
 	if err := h.ensureEmbedSession(c); err != nil {
 		return
 	}
@@ -584,6 +603,7 @@ func (h *EmbedChannelHandler) EmbedResolveToolApproval(c *gin.Context) {
 
 // EmbedResolveAgentPrompt answers a prompt raised in the visitor's session.
 func (h *EmbedChannelHandler) EmbedResolveAgentPrompt(c *gin.Context) {
+	limitEmbedVisitorBody(c)
 	if err := h.ensureEmbedSession(c); err != nil {
 		return
 	}
@@ -603,6 +623,7 @@ type embedWebhookEventRequest struct {
 
 // EmbedRelayWebhookEvent forwards a visitor chat event to the channel webhook URL.
 func (h *EmbedChannelHandler) EmbedRelayWebhookEvent(c *gin.Context) {
+	limitEmbedVisitorBody(c)
 	ch, ok := middleware.EmbedChannelFromContext(c.Request.Context())
 	if !ok {
 		c.JSON(http.StatusUnauthorized, gin.H{"error": "unauthorized"})

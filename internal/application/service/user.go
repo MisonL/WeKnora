@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -37,6 +38,12 @@ import (
 // exist yet, a matching account is promoted at sign-up (or on startup if the
 // account was created before the variable was configured).
 const BootstrapSystemAdminEmailEnv = "WEKNORA_BOOTSTRAP_SYSTEM_ADMIN_EMAIL"
+
+// BootstrapSystemAdminTokenEnv names the shared secret a registrant must also
+// present to be promoted to the bootstrap administrator. Registration does not
+// verify mailbox ownership, so the matching email alone would let whoever
+// claims the address first take the account.
+const BootstrapSystemAdminTokenEnv = "WEKNORA_BOOTSTRAP_SYSTEM_ADMIN_TOKEN"
 
 var (
 	jwtSecretOnce sync.Once
@@ -221,7 +228,7 @@ func (s *userService) Register(ctx context.Context, req *types.RegisterRequest) 
 		user.TenantID = createdTenant.ID
 	}
 
-	if shouldPromoteBootstrapSystemAdmin(ctx, s.userRepo, req.Email) {
+	if shouldPromoteBootstrapSystemAdmin(ctx, s.userRepo, req.Email, req.BootstrapToken) {
 		user.IsSystemAdmin = true
 	}
 
@@ -285,14 +292,37 @@ func comparePasswordAgainstDummy(password string) {
 }
 
 // shouldPromoteBootstrapSystemAdmin reports whether a newly registering email
-// matches BootstrapSystemAdminEmailEnv while no system admins exist yet.
+// matches BootstrapSystemAdminEmailEnv, the registrant presented the configured
+// BootstrapSystemAdminTokenEnv, and no system admins exist yet.
+//
+// The token is required because nothing verifies that the registrant owns the
+// mailbox: on a fresh deployment open to the internet, whoever types the
+// configured address first would otherwise become the platform administrator.
+// Without a configured token there is no proof to check, so the promotion is
+// refused and the misconfiguration is logged.
+//
 // Errors fail closed and only log a warning so registration itself is never
 // blocked by a best-effort bootstrap check.
 func shouldPromoteBootstrapSystemAdmin(
-	ctx context.Context, userRepo interfaces.UserRepository, email string,
+	ctx context.Context, userRepo interfaces.UserRepository, email, presentedToken string,
 ) bool {
 	bootstrapEmail := strings.TrimSpace(os.Getenv(BootstrapSystemAdminEmailEnv))
 	if bootstrapEmail == "" || !strings.EqualFold(strings.TrimSpace(email), bootstrapEmail) {
+		return false
+	}
+	expectedToken := strings.TrimSpace(os.Getenv(BootstrapSystemAdminTokenEnv))
+	if expectedToken == "" {
+		logger.Warnf(ctx,
+			"[bootstrap] %s=%s is set but %s is empty; refusing to promote on registration without a token",
+			BootstrapSystemAdminEmailEnv, secutils.SanitizeForLog(bootstrapEmail), BootstrapSystemAdminTokenEnv,
+		)
+		return false
+	}
+	if subtle.ConstantTimeCompare([]byte(expectedToken), []byte(strings.TrimSpace(presentedToken))) != 1 {
+		logger.Warnf(ctx,
+			"[bootstrap] %s: registration for %s did not present the configured bootstrap token; not promoting",
+			BootstrapSystemAdminEmailEnv, secutils.SanitizeForLog(bootstrapEmail),
+		)
 		return false
 	}
 	_, total, err := userRepo.ListSystemAdmins(ctx, 0, 1)

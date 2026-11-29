@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/Tencent/WeKnora/internal/application/service"
 	"github.com/Tencent/WeKnora/internal/types"
@@ -603,4 +604,57 @@ func TestEmbedAuthHostAllowlist(t *testing.T) {
 
 func (f *fakeTenantService) UpdateTenantProfile(context.Context, uint64, *string, *string) (*types.Tenant, error) {
 	panic("unexpected UpdateTenantProfile call")
+}
+
+// embedCountingService records token lookups, so a request refused before the
+// lookup is distinguishable from one that paid for it.
+type embedCountingService struct {
+	*fakeEmbedChannelService
+	lookups int
+}
+
+func (s *embedCountingService) LookupForEmbed(ctx context.Context, channelID, token string) (*types.EmbedChannel, error) {
+	s.lookups++
+	return s.fakeEmbedChannelService.LookupForEmbed(ctx, channelID, token)
+}
+
+// Invalid publish tokens must be bounded before they reach the channel lookup.
+// Without this, anyone can drive a database lookup per request just by sending
+// garbage tokens to the public embed surface.
+func TestEmbedAuthRateLimitsBeforeTokenLookup(t *testing.T) {
+	prev := embedPreAuthLimiter
+	embedPreAuthLimiter = newIPRateLimiter(time.Minute, 2)
+	t.Cleanup(func() { embedPreAuthLimiter = prev })
+
+	gin.SetMode(gin.TestMode)
+	svc := &embedCountingService{fakeEmbedChannelService: &fakeEmbedChannelService{
+		channels: map[string]*types.EmbedChannel{},
+		sessions: map[string]string{},
+	}}
+	tenantSvc := &fakeTenantService{tenant: &types.Tenant{ID: 42}}
+
+	r := gin.New()
+	r.GET("/api/v1/embed/:channel_id/config", EmbedAuth(svc, tenantSvc, nil), func(c *gin.Context) {
+		c.JSON(http.StatusOK, gin.H{"success": true})
+	})
+
+	send := func() int {
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/embed/ch-1/config", nil)
+		req.Header.Set("Authorization", "Embed garbage")
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		return w.Code
+	}
+
+	for i := 0; i < 2; i++ {
+		if code := send(); code != http.StatusUnauthorized {
+			t.Fatalf("request %d: status = %d, want %d", i+1, code, http.StatusUnauthorized)
+		}
+	}
+	if code := send(); code != http.StatusTooManyRequests {
+		t.Fatalf("status = %d, want %d once the per-IP budget is spent", code, http.StatusTooManyRequests)
+	}
+	if svc.lookups != 2 {
+		t.Fatalf("channel lookups = %d, want 2: the refused request must not reach the lookup", svc.lookups)
+	}
 }

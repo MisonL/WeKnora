@@ -501,6 +501,19 @@ func TestSanitizeBodyMasksMCPCredentialContainers(t *testing.T) {
 
 // Cookie is a standard credential carrier (session id, CSRF token). Payloads
 // that echo one must not leave it in the access log.
+// The bootstrap administrator secret travels in the registration body; the
+// access log must not keep a copy of it.
+func TestSanitizeBodyMasksBootstrapToken(t *testing.T) {
+	body := `{"username":"admin","email":"admin@example.com","password":"placeholder-pw","bootstrap_token":"placeholder-bootstrap"}`
+	got := sanitizeBody(body)
+	if strings.Contains(got, "placeholder-bootstrap") {
+		t.Fatalf("bootstrap token leaked: %s", got)
+	}
+	if !json.Valid([]byte(got)) {
+		t.Fatalf("sanitizeBody produced invalid JSON: %s", got)
+	}
+}
+
 func TestSanitizeBodyMasksCookieField(t *testing.T) {
 	for _, body := range []string{
 		`{"cookie":"session=synthetic_cookie_secret"}`,

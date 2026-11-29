@@ -281,7 +281,7 @@ const (
 // scattered string literals across multiple files.
 const (
 	RedisKeyLeader     = "im:ws:leader:"    // + channelID — WebSocket leader election
-	RedisKeyDedup      = "im:dedup:"        // + messageID — message deduplication
+	RedisKeyDedup      = "im:dedup:"        // + channelID:messageID — message deduplication
 	RedisKeyStop       = "im:stop:"         // + userKey   — cross-instance /stop marker (pre-execution)
 	RedisKeyInflight   = "im:inflight:"     // + userKey   — maps userKey → sessionID:messageID for cross-instance /stop
 	RedisKeyQueueUser  = "im:queue:user:"   // + userKey   — global per-user queue counter
@@ -1780,9 +1780,11 @@ func (s *Service) GetChannelByIDAndTenant(channelID string, tenantID uint64) (*I
 //
 // Single-instance mode (no Redis): uses a local sync.Map, which is sufficient
 // when only one instance receives messages.
-func (s *Service) isDuplicate(ctx context.Context, messageID string) bool {
+func (s *Service) isDuplicate(ctx context.Context, channelID, messageID string) bool {
+	// Message ids are only unique within their platform conversation (Telegram
+	// numbers them per chat), so the key carries the channel that received it.
+	key := RedisKeyDedup + channelID + ":" + messageID
 	if s.redis != nil {
-		key := RedisKeyDedup + messageID
 		ok, err := s.redis.SetNX(ctx, key, "1", dedupTTL).Result()
 		if err == nil {
 			return !ok // SetNX returns true when key was newly set (not a duplicate)
@@ -1793,7 +1795,7 @@ func (s *Service) isDuplicate(ctx context.Context, messageID string) bool {
 		return true
 	}
 	// Single-instance mode: local dedup is sufficient.
-	_, loaded := s.processedMsgs.LoadOrStore(messageID, time.Now())
+	_, loaded := s.processedMsgs.LoadOrStore(key, time.Now())
 	return loaded
 }
 
@@ -1801,7 +1803,7 @@ func (s *Service) isDuplicate(ctx context.Context, messageID string) bool {
 func (s *Service) HandleMessage(ctx context.Context, msg *IncomingMessage, channelID string) error {
 	// Dedup: skip if this message was already processed (IM platforms may retry)
 	if msg.MessageID != "" {
-		if s.isDuplicate(ctx, msg.MessageID) {
+		if s.isDuplicate(ctx, channelID, msg.MessageID) {
 			logger.Infof(ctx, "[IM] Skipping duplicate message: %s", msg.MessageID)
 			return nil
 		}

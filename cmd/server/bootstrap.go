@@ -18,19 +18,15 @@ import (
 	"github.com/Tencent/WeKnora/internal/types/interfaces"
 )
 
-// bootstrapEnvVar is the env var that names the email of the user who
-// may be promoted to system administrator when the deployment has no
-// existing system administrators.
+// bootstrapEnvVar names the email that may be promoted to system
+// administrator on registration, together with the shared secret in
+// service.BootstrapSystemAdminTokenEnv.
 //
-// Why an env var (vs a CLI subcommand)?
-//   - Zero-friction in docker-compose / k8s deploys: set it once in the
-//     manifest and the very first user account that signs up with that
-//     email is auto-promoted, with no extra ops step.
-//   - Idempotent: if the user is already a system admin, bootstrapping is
-//     a no-op.
-//   - Safe to leave set: once at least one system admin exists, the env
-//     var stops granting privileges. That prevents a UI revoke from being
-//     silently undone on the next restart.
+// There is deliberately no startup promotion: registration does not verify
+// mailbox ownership, so a stored account with a matching email proves nothing
+// about who created it. Promoting it at boot would hand the platform to
+// whoever claimed the address first. Promotion therefore happens only at
+// sign-up, when the registrant also presents the configured token.
 const bootstrapEnvVar = service.BootstrapSystemAdminEmailEnv
 
 // runStartupBootstrap consults the env and applies any one-shot
@@ -57,74 +53,12 @@ func runStartupBootstrap(c *dig.Container) {
 	if email == "" {
 		return
 	}
-	// dig.Invoke resolves UserService from the container; if user
-	// service registration is broken we want to know loudly, but still
-	// not abort startup — bootstrap is best-effort.
-	if err := c.Invoke(func(userSvc interfaces.UserService) {
-		bootstrapSystemAdmin(ctx, userSvc, email)
-	}); err != nil {
-		logger.Warnf(ctx, "[bootstrap] failed to resolve UserService: %v", err)
-	}
-}
-
-// bootstrapSystemAdmin promotes the user identified by `email` to system
-// administrator only when the deployment currently has no system admins.
-// The function is idempotent and non-fatal — it warns and returns on
-// every error path.
-//
-// The bootstrap intentionally does NOT create a user when the email is
-// not yet registered: account creation is a workflow with side effects
-// (password hashing, tenant assignment, audit) that we don't want to
-// short-circuit. New sign-ups matching bootstrapEnvVar are promoted
-// immediately inside userService.Register when no system admin exists;
-// this startup hook remains for accounts that registered before the env
-// var was configured.
-func bootstrapSystemAdmin(ctx context.Context, userSvc interfaces.UserService, email string) {
-	user, err := userSvc.GetUserByEmail(ctx, email)
-	if err != nil {
-		// "not found" surfaces as an error in this codebase; treat it
-		// gently — operators commonly set the var before the user has
-		// signed up. The next restart after registration will succeed.
+	if strings.TrimSpace(os.Getenv(service.BootstrapSystemAdminTokenEnv)) == "" {
 		logger.Warnf(ctx,
-			"[bootstrap] %s=%s: user lookup failed (have they signed up yet?): %v",
-			bootstrapEnvVar, email, err)
-		return
-	}
-	if user == nil {
-		logger.Warnf(ctx,
-			"[bootstrap] %s=%s: no matching user (will retry on next restart)",
-			bootstrapEnvVar, email)
-		return
-	}
-	if user.IsSystemAdmin {
-		logger.Infof(ctx,
-			"[bootstrap] %s=%s: user %s is already a system admin (no-op)",
-			bootstrapEnvVar, email, user.ID)
-		return
-	}
-	_, total, err := userSvc.ListSystemAdmins(ctx, 0, 1)
-	if err != nil {
-		logger.Warnf(ctx,
-			"[bootstrap] %s=%s: cannot verify existing system admins, skipping promotion: %v",
-			bootstrapEnvVar, email, err)
-		return
-	}
-	if total > 0 {
-		logger.Infof(ctx,
-			"[bootstrap] %s=%s: %d system admin(s) already exist; not promoting user %s",
-			bootstrapEnvVar, email, total, user.ID)
-		return
-	}
-	// UpdateUser deliberately omits the platform-admin flag (a full-row save
-	// must not resurrect authorization state from a stale snapshot), so the
-	// promotion has to go through the dedicated setter.
-	if err := userSvc.SetUserSystemAdmin(ctx, user.ID, true); err != nil {
-		logger.Warnf(ctx,
-			"[bootstrap] %s=%s: failed to promote user %s: %v",
-			bootstrapEnvVar, email, user.ID, err)
-		return
+			"[bootstrap] %s=%s is set but %s is empty; registration will not promote anyone to system admin",
+			bootstrapEnvVar, email, service.BootstrapSystemAdminTokenEnv)
 	}
 	logger.Infof(ctx,
-		"[bootstrap] promoted user %s (%s) to system admin via %s",
-		user.ID, email, bootstrapEnvVar)
+		"[bootstrap] system-admin bootstrap is applied at registration: the account registering %s must also present %s",
+		email, service.BootstrapSystemAdminTokenEnv)
 }

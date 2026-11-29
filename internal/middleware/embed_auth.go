@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -40,6 +41,18 @@ var (
 	embedDailyLimiterOnce sync.Once
 	embedDailyLimiter     *ratelimit.Limiter
 )
+
+// embedPreAuthRateLimitMax bounds every embed request per client IP before the
+// publish token is even looked at. The channel-scoped limits below can only be
+// evaluated after a channel lookup, so without a pre-auth gate anyone could
+// send garbage tokens to the public embed surface and get a database lookup per
+// request. The budget is generous relative to the channel-wide floor
+// (embedGlobalMinuteFloor), so it never becomes the first bound for real
+// widget traffic.
+const embedPreAuthRateLimitMax = 300
+
+// embedPreAuthLimiter is a variable so tests can swap in a small budget.
+var embedPreAuthLimiter = newIPRateLimiter(time.Minute, embedPreAuthRateLimitMax)
 
 func embedRateLimiter(redisClient *redis.Client) *ratelimit.Limiter {
 	embedLimiterOnce.Do(func() {
@@ -79,6 +92,20 @@ func EmbedAuth(
 	limiter := embedRateLimiter(redisClient)
 	dailyLimiter := embedDailyRateLimiter(redisClient)
 	return func(c *gin.Context) {
+		// Bound every request before it can cause a channel lookup. The
+		// channel-scoped budgets below need the channel row, so a garbage token
+		// would otherwise be free to drive one lookup per request.
+		if allowed, retryAfter := embedPreAuthLimiter.allow(c.ClientIP()); !allowed {
+			retrySeconds := int((retryAfter + time.Second - 1) / time.Second)
+			if retrySeconds < 1 {
+				retrySeconds = 1
+			}
+			c.Header("Retry-After", strconv.Itoa(retrySeconds))
+			c.JSON(http.StatusTooManyRequests, gin.H{"error": "rate limit exceeded"})
+			c.Abort()
+			return
+		}
+
 		channelID := strings.TrimSpace(c.Param("channel_id"))
 		if channelID == "" {
 			c.JSON(http.StatusBadRequest, gin.H{"error": "channel_id is required"})

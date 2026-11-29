@@ -12,9 +12,32 @@ import (
 	"github.com/Tencent/WeKnora/internal/infrastructure/docparser"
 	"github.com/Tencent/WeKnora/internal/logger"
 	"github.com/Tencent/WeKnora/internal/types"
+	"github.com/Tencent/WeKnora/internal/uploadgate"
 	secutils "github.com/Tencent/WeKnora/internal/utils"
 	"github.com/gin-gonic/gin"
 )
+
+// attachmentEnvelopeSlack is the multipart framing allowed on top of the file
+// itself, matching the slack the knowledge upload route allows.
+const attachmentEnvelopeSlack int64 = 1 << 20
+
+// attachmentDeclaredBytes estimates the file's size before the body is read.
+// Content-Length is the only figure available that early; a chunked request
+// has none and is admitted as if it were at the cap, the conservative side.
+func attachmentDeclaredBytes(c *gin.Context, maxFileBytes int64) int64 {
+	n := c.Request.ContentLength
+	if n <= 0 {
+		return maxFileBytes
+	}
+	fileBytes := n - attachmentEnvelopeSlack
+	if fileBytes > maxFileBytes {
+		fileBytes = maxFileBytes
+	}
+	if fileBytes < 0 {
+		return 0
+	}
+	return fileBytes
+}
 
 // isUploadTooLarge reports whether a multipart error is the body cap firing
 // rather than a malformed or absent part. The parent handler package keeps the
@@ -36,7 +59,17 @@ func (h *Handler) UploadTemporaryDocument(c *gin.Context) {
 		c.Error(apperrors.NewNotFoundError("Session not found"))
 		return
 	}
-	maxBytes := secutils.GetMaxFileSizeMB()*1024*1024 + 1024*1024
+	maxBytes := secutils.GetMaxFileSizeMB()*1024*1024 + attachmentEnvelopeSlack
+	// Admit before the body is read: FormFile spills the whole request to
+	// disk, so a refusal that waited for the parse would have paid the cost it
+	// is meant to avoid. The slot is shared with knowledge uploads -- the same
+	// disk is what both are protecting.
+	admission, admissionErr := uploadgate.Acquire(attachmentDeclaredBytes(c, maxBytes))
+	if admissionErr != nil {
+		_ = c.Error(admissionErr)
+		return
+	}
+	defer admission.Release()
 	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, maxBytes)
 	fileHeader, err := c.FormFile("file")
 	if err != nil {

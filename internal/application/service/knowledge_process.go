@@ -4067,12 +4067,24 @@ func (s *knowledgeService) ProcessManualUpdate(ctx context.Context, t *asynq.Tas
 		return nil
 	}
 
+	// Read the retry counters before the reservation: a budget refusal on the
+	// last retry has to record the failure, and no later attempt will.
+	retryCount, _ := asynq.GetRetryCount(ctx)
+	maxRetry, _ := asynq.GetMaxRetry(ctx)
+	if retried, limit, ok := types.TaskRetryMetadataFromContext(ctx); ok {
+		retryCount, maxRetry = retried, limit
+	}
+	isLastRetry := retryCount >= maxRetry
+
 	// Manual (re)indexing runs the same chunking and embedding work as a
 	// document parse, and nothing charges it at enqueue: without this claim a
 	// manual publish or reparse would run entirely outside the parse budget.
 	releaseWork, err := ReserveUploadWork(parseWorkKeyForTask(t),
 		ParseJobWorkingBytes(0, nil, []string{payload.Content}), requestWorkerWork)
 	if err != nil {
+		if isLastRetry {
+			s.markKnowledgeParseBudgetRefused(ctx, payload.TenantID, payload.KnowledgeID, err)
+		}
 		return err
 	}
 	defer releaseWork()
@@ -4182,6 +4194,29 @@ func (s *knowledgeService) ProcessManualUpdate(ctx context.Context, t *asynq.Tas
 	return s.triggerManualProcessing(ctx, kb, knowledge, payload.Content, true)
 }
 
+// markKnowledgeParseBudgetRefused records that a parse never started because
+// the host was already at its parse-work budget. It is only called on the
+// final retry: earlier attempts leave the row to the queue's next delivery, and
+// writing "failed" then would be premature. The user-facing message says the
+// parse did not start and that a retry will work -- the admission's own error
+// text is kept out of the row and only logged.
+func (s *knowledgeService) markKnowledgeParseBudgetRefused(
+	ctx context.Context, tenantID uint64, knowledgeID string, cause error,
+) {
+	logger.Warnf(ctx, "parse work budget refused %s on its final retry: %v", knowledgeID, cause)
+	knowledge, err := s.repo.GetKnowledgeByID(ctx, tenantID, knowledgeID)
+	if err != nil || knowledge == nil {
+		logger.Warnf(ctx, "cannot record parse budget refusal for %s: %v", knowledgeID, err)
+		return
+	}
+	knowledge.ParseStatus = types.ParseStatusFailed
+	knowledge.ErrorMessage = "服务器正在处理的文档过多，本次解析未开始；请稍后在文档列表中重新解析"
+	knowledge.UpdatedAt = time.Now()
+	if err := s.repo.UpdateKnowledge(ctx, knowledge); err != nil {
+		logger.Errorf(ctx, "failed to record parse budget refusal for %s: %v", knowledgeID, err)
+	}
+}
+
 // ProcessDocument handles Asynq document processing tasks
 func (s *knowledgeService) ProcessDocument(ctx context.Context, t *asynq.Task) error {
 	var payload types.DocumentProcessPayload
@@ -4189,6 +4224,17 @@ func (s *knowledgeService) ProcessDocument(ctx context.Context, t *asynq.Task) e
 		logger.Errorf(ctx, "failed to unmarshal document process task payload: %v", err)
 		return nil
 	}
+
+	// 获取任务重试信息，用于判断是否是最后一次重试。Lite 模式的执行器不提供
+	// asynq 的重试计数，改用它注入的 TaskRetryMetadata；否则每次都算最后一次。
+	// Read before the reservation: a budget refusal on the last retry has to
+	// record the failure, and there is no later attempt to do it.
+	retryCount, _ := asynq.GetRetryCount(ctx)
+	maxRetry, _ := asynq.GetMaxRetry(ctx)
+	if retried, limit, ok := types.TaskRetryMetadataFromContext(ctx); ok {
+		retryCount, maxRetry = retried, limit
+	}
+	isLastRetry := retryCount >= maxRetry
 
 	// The parse-job budget is claimed here, before any work. An upload's row is
 	// already charged by the enqueue site; a reparse or a row created by URL
@@ -4199,6 +4245,12 @@ func (s *knowledgeService) ProcessDocument(ctx context.Context, t *asynq.Task) e
 	releaseWork, err := ReserveUploadWork(parseWorkKeyForTask(t),
 		ParseJobWorkingBytes(payload.FileSize, []string{payload.FilePath}, payload.Passages), requestWorkerWork)
 	if err != nil {
+		// Earlier retries leave the row untouched; on the last one, the queue
+		// will not deliver this task again, so an unrecorded failure leaves the
+		// row "pending" with nothing behind it.
+		if isLastRetry {
+			s.markKnowledgeParseBudgetRefused(ctx, payload.TenantID, payload.KnowledgeID, err)
+		}
 		return err
 	}
 	defer releaseWork()
@@ -4209,15 +4261,6 @@ func (s *knowledgeService) ProcessDocument(ctx context.Context, t *asynq.Task) e
 	if payload.Language != "" {
 		ctx = context.WithValue(ctx, types.LanguageContextKey, payload.Language)
 	}
-
-	// 获取任务重试信息，用于判断是否是最后一次重试。Lite 模式的执行器不提供
-	// asynq 的重试计数，改用它注入的 TaskRetryMetadata；否则每次都算最后一次。
-	retryCount, _ := asynq.GetRetryCount(ctx)
-	maxRetry, _ := asynq.GetMaxRetry(ctx)
-	if retried, limit, ok := types.TaskRetryMetadataFromContext(ctx); ok {
-		retryCount, maxRetry = retried, limit
-	}
-	isLastRetry := retryCount >= maxRetry
 
 	tenantInfo, err := s.tenantRepo.GetTenantByID(ctx, payload.TenantID)
 	if err != nil {
