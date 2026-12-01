@@ -22,7 +22,7 @@ git branch -d nora/<topic>
 
 **`main` 的职责**：上游的镜像 + 已合入的 fork 结果。`main` 上不留半成品，工作树保持干净——否则 `git merge --ff-only upstream/main` 会被未提交改动挡住。
 
-**发布锚点是 tag，不是分支**：`nora-v<上游版本>-r<镜像序号>`，当前 `nora-v0.9.0-r9`（`ba7d26394`）＝ 生产在用镜像。tag 必须推到 `origin`。任何时候都能用 `git diff nora-v0.9.0-r9..main` 看"生产在跑什么、本地多出什么"。
+**发布锚点是 tag，不是分支**：`v<上游版本>-oss-sts-r<序号>`（git tag 与镜像 tag 同名），当前 `v0.9.1-oss-sts-r30`；r9 及以前用过 `nora-v0.9.0-rN`。tag 必须推到 `origin`。任何时候都能用 `git diff v0.9.1-oss-sts-r30..main` 看"当前发布包含什么、本地多出什么"。
 
 不再保留 `backup/*` 分支：打 tag 即可，分支是多余额外的引用，容易和 tag 重复。
 
@@ -30,7 +30,7 @@ git branch -d nora/<topic>
 
 | tag | 内容 |
 |---|---|
-| `nora-v0.9.0-r9` | r9 镜像对应的源码（`ba7d26394`）。已不是生产版本（生产为 r17），作为该版源码的锚点保留 |
+| `nora-v0.9.0-r9` | r9 镜像对应的源码（`ba7d26394`），作为旧命名下的源码锚点保留 |
 | `pre-rewrite-main-20261112` | 2026-11-12 压缩历史前的 `main`（`1a498bf3c`），已推到 origin |
 | `pre-squash-stash-2026*`（3 个） | 压缩前工作树里三个 WIP 快照，仅本地，排查旧思路时用 |
 | `nora-{faq-csv-fix,security-aes,sts-core}-2026*` | 11-05/11-06 各特性分支删除前的备份 |
@@ -38,7 +38,7 @@ git branch -d nora/<topic>
 
 ## 二、提交规范
 
-**一个提交一个主题**，不按时间切、不按文件切。提交信息要说明"为什么改"和"不改会怎样"，而不只是"改了什么"。当前 `main` 有 24 个自有提交（`git log --oneline upstream/main..main`）：
+**一个提交一个主题**，不按时间切、不按文件切。提交信息要说明"为什么改"和"不改会怎样"，而不只是"改了什么"。当前 `main` 有 61 个自有提交（r30；`git log --no-merges --first-parent --oneline upstream/main..main`）。下表是 r9 时首批主题的记录，之后各轮按主题记录在 `CHANGELOG.md`，对外摘要见 README 的 Fork changes 一节：
 
 | 主题 | 覆盖范围 |
 |---|---|
@@ -90,7 +90,7 @@ git config merge.conflictstyle zdiff3  # 冲突块带公共祖先，便于分辨
 
 ## 四、发布流程
 
-镜像 `weknora-app:v0.9.0-oss-sts-rN`。compose 里统一写 `${NORA_IMAGE_TAG:-v0.9.0-oss-sts-r9}`，发新版只需在部署根目录的 `.env` 设 `NORA_IMAGE_TAG`，不改 compose。
+镜像 `weknora-app:v0.9.1-oss-sts-rN`。compose 里统一写 `${NORA_IMAGE_TAG:-v0.9.1-oss-sts-r30}`，发新版只需在部署根目录的 `.env` 设 `NORA_IMAGE_TAG`，不改 compose。
 
 **构建源直连可能被 DNS 劫持**（解析进 `198.18.0.0/15`，被 SSRF 守卫拒绝），此时构建要走本机代理（构建参数如 `HTTPS_PROXY=http://host.docker.internal:7890`）。这是构建机网络的特性，不是代码要求。
 
@@ -148,6 +148,10 @@ git worktree remove --force /tmp/nora-baseline
 4. **`PUT /initialization/config` 的 presence-aware 合并**——上游已原生实现，我们只保留 `initialization_partial_test.go` 的 11 场景作为契约；上游若改动这块，以测试为准。
 5. **部署脚本 `deploy/nora/`**（build-delta 增量发布、staging 覆盖层模板、`nora-up.sh` 强制带 `-f` 加载 override）。模板里不含任何环境标识，环境相关值全部走 shell 变量或本机私有文件。
 6. **软删除墓碑清理**（`service/knowledge_tombstone.go`，housekeeping 的 Sweep E）：上游从不物理清理 `deleted_at` 行。用 `WEKNORA_TOMBSTONE_RETENTION_DAYS` 显式开启，清理 `knowledges` 及其 chunk、chunk 版本、向量、处理 span、队列项与标签关联；`WEKNORA_TOMBSTONE_DRY_RUN` 只统计不删除。上游若自带同类实现，以行为等价为准，勿两套并行。
+7. **上传准入与解析预算**（`internal/uploadgate/`、`internal/middleware/body_deadline.go`）：在途请求、在途字节与解析任务数都有上限，拒绝时 429 + `Retry-After`；文档已存但任务无法入队时 503 `resource.stored_unparsed`。上游若改上传入口，准入仍须经过 `uploadgate`，入队失败仍返回 2500。
+8. **解析尝试栅栏与墓碑结算**（`repository/knowledge_span_repo.go` 的 `OpenAttempt`、`repository/chunk.go` 的 `DeleteChunksByKnowledgeIDIfAttemptCurrent`、`service/knowledge_delete.go` 的 `DeleteTombstoneVectors`）：attempt 号在 advisory lock 下分配，清理只作用于仍是最新的 attempt；墓碑退款先删引擎向量再结算。合并上游时不要退回 `MAX+1` 或全量删除。
+9. **迁移门禁与版本号分配**（迁移失败即退出、必需列与无效索引自检；上游 IM 索引迁移用 000140 / SQLite 000056）：与上游再次撞号时，优先重排上游、分叉保留 OIDC 的 000137 / 000053。
+10. **SSRF 加固**（`internal/utils/security.go` 与联网抓取的共享拨号器）：所有 DNS 结果都必须匹配白名单，端口先规范化再判断；上游新增出站请求入口时也应走同一拨号器。
 
 ## 七、合并陷阱（已踩过的坑）
 
@@ -161,5 +165,6 @@ git worktree remove --force /tmp/nora-baseline
 
 - 2026-11-10：确立独立分叉；`nora/sts` rebase 到 `upstream/main`（`cbdcebabf`），以 `--no-ff` 合入 `main`（merge commit `63b97d65c`）。
 - 2026-11-12：移除 linked worktree `WeKnora-sts`（它与 `main` 同点，无独有工作）；删除 `backup/main-20261110`（已被 `main` 完全包含）和 `backup/nora-sts-20261110`（与 tag `nora-v0.9.0-r9` 同一提交）；自有历史由 26 个提交压缩为 12 个，改动规模 138 个文件、+7531/−650（相对 `upstream/main`）。
+- 2026-12-01：发布 r30（`v0.9.1-oss-sts-r30`），汇总 r25–r29 四轮审查修复、上传准入与解析预算、迁移门禁、解析尝试栅栏与墓碑退款重试。
 
 相关：[[nora-r9-pr5223-released]]、[[weknora-partial-update-field-wipe]]、[[nora-fork-independent-development]]、[[nora-worktree-and-recovery]]

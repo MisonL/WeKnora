@@ -40,7 +40,7 @@
 
 ## Fork changes
 
-This is a fork of [Tencent/WeKnora](https://github.com/Tencent/WeKnora). Beyond upstream it carries the changes below, maintained as a standalone fork and merged forward from `upstream/main`; [FORK.md](./FORK.md) records the branch, release and merge conventions. The only boundary is keeping the fork's own operational identifiers (hosts, accounts, buckets, roles) out of the tree — everything listed here is generic.
+This is a fork of [Tencent/WeKnora](https://github.com/Tencent/WeKnora). Beyond upstream it carries the changes below, maintained as a standalone fork and merged forward from `upstream/main`; the current baseline is upstream commit `c3786353b` (2026-11-27), and [FORK.md](./FORK.md) records the branch, release and merge conventions. The only boundary is keeping the fork's own operational identifiers (hosts, accounts, buckets, roles) out of the tree — everything listed here is generic.
 
 ### Added
 
@@ -49,7 +49,9 @@ This is a fork of [Tencent/WeKnora](https://github.com/Tencent/WeKnora). Beyond 
 | OSS storage via STS (`ram_role_arn`) | Alibaba Cloud OSS credentials are obtained per instance through AssumeRole (`github.com/aliyun/credentials-go`) instead of a static AK. Adds a startup probe, a refresh backoff that keeps serving cached credentials while the STS endpoint is failing, and `GET /system/admin/diagnostics/sts` (auth mode, refresh counters, token lifetime, last error; system admins only). |
 | Storage write gate | A `ram_role_arn` backend must come from the environment: it cannot be created or edited from the UI/API, and it is read-only (fail-closed), so a workspace cannot point storage at an arbitrary role. |
 | Scheduled wiki generation | A knowledge base chooses when Wiki generation runs: `on_change` (default, one run per document), `daily` or `weekly`, with several run times per day. Documents parsed between windows park their ingest op and are consumed at the next window instead of blocking the queue. Exposed in the knowledge base editor, `PUT /initialization/config`, and `weknora kb schedule`. |
-| Soft-delete tombstone purge | Housekeeping now physically removes soft-deleted documents past a retention (opt-in via `WEKNORA_TOMBSTONE_RETENTION_DAYS`, `WEKNORA_TOMBSTONE_DRY_RUN` to preview) together with their chunks, chunk revisions, vectors, processing spans, queued ops and tag links. Previously every bulk delete left rows behind forever. |
+| Soft-delete tombstone purge | Housekeeping now physically removes soft-deleted documents past a retention (opt-in via `WEKNORA_TOMBSTONE_RETENTION_DAYS`, `WEKNORA_TOMBSTONE_DRY_RUN` to preview) together with their chunks, chunk revisions, vectors, processing spans, queued ops and tag links. Previously every bulk delete left rows behind forever. The refund retry deletes the external engine's vectors before settling the ledger, and a document whose knowledge base is gone settles through that base's delete task. |
+| Upload admission and parse budget | In-flight uploads are bounded (`UPLOAD_MAX_CONCURRENCY`, `UPLOAD_BIG_BYTES`, `UPLOAD_MAX_INFLIGHT_BYTES`) and so are the parse jobs they leave behind (`UPLOAD_MAX_BACKGROUND_BYTES`, `UPLOAD_MAX_BACKGROUND_JOBS`). Refused uploads answer 429 with `Retry-After`; a stored document whose parse job cannot be enqueued answers 503 with `resource.stored_unparsed` (2500) and its `knowledge_id` instead of a row that would sit in `pending` forever. The SDK streams uploads from disk, and every request body has a read deadline derived from its declared size. |
+| Bootstrap administrator token | Platform-administrator promotion at registration requires the shared `WEKNORA_BOOTSTRAP_SYSTEM_ADMIN_TOKEN` in the request body, not just a matching email; share-link registration (`POST /auth/register-by-invite`) carries the same `bootstrap_token`. |
 
 ### Fixed
 
@@ -66,6 +68,15 @@ This is a fork of [Tencent/WeKnora](https://github.com/Tencent/WeKnora). Beyond 
 | Chunk insert | An embedded `*types.Chunk` with its own `Flags` field made GORM bind NULL and defeated `NOT NULL DEFAULT 1`, failing every insert. |
 | OCR budget | A dense page stopped at the 5000-token caption budget and the whole page was discarded. The budget is settable (`OCR_MAX_TOKENS`, default 16000), a budget stop returns the usable prefix, and a decoding loop of empty table cells is refused rather than indexed. |
 | DB connection pool | An unset `DB_MAX_OPEN_CONNS` meant `database/sql`'s unlimited default, so a burst of requests opened one connection each until Postgres refused them. The cap now defaults to 20; explicit values still win. |
+| Wide header encryption | MCP and model custom headers named `*access-key`, `*private-key`, `*password`, `*passphrase`, `*credential`, `Set-Cookie` and `*session` are encrypted at rest like API keys. |
+| SSRF guards | Web fetch and parser-engine outbound calls share one hardened dialer: every resolved address must match the CIDR whitelist, ports are normalized before the restricted-port check, and a blocked scheme, port or host fails before any connection is made. |
+| Embed channel | Payload keys that Unicode case-folds to a managed key (`knowledge_base_ids`, `skill_names`, ...) are stripped before the channel value is written; a webhook body whose `session_id` disagrees with the path is rejected; anonymous embed JSON routes cap their bodies. |
+| Chunking configuration | Every write path (knowledge-base create/update, document `process_config`, `/initialization/*`, `/chunker/preview`) validates the same bounds, so a `chunk_size` or `token_limit` of 1 cannot slip in through a different endpoint. |
+| FAQ import lease | Import admission is a per-knowledge-base ten-minute lease (`SET NX`, renewed only by its owner, fail-closed when Redis is unreachable); a replace-mode deletion is fenced on the seq id and content hash the plan read. |
+| Reparse ledger | A reparse replaces the storage accounting instead of adding to it, and the refund and settlement path is idempotent per chunk. |
+| Parse attempt fencing | Attempt numbers are allocated under a per-knowledge advisory lock and inserted atomically; a superseded run stops before touching chunks or vectors, and failure cleanup deletes only the ids the run itself indexed. |
+| Migration gate | A failed migration aborts startup instead of serving on the old schema; startup also refuses a database missing the fork's required columns or carrying an invalid PostgreSQL index. Upstream's IM index migration was renumbered to 000140 / SQLite 000056 so it cannot collide with the fork's OIDC migration. |
+| Log redaction | Presigned URL signature parameters (`Signature`, `X-Amz-Signature`, `sig`) are masked in structured logs even when they appear inside a URL value. |
 
 ### Build, CI and deployment
 
@@ -81,6 +92,9 @@ This is a fork of [Tencent/WeKnora](https://github.com/Tencent/WeKnora). Beyond 
 - A protected AES key is mandatory to boot; an empty or malformed value is a startup error rather than a silent downgrade.
 - An OSS `ram_role_arn` backend cannot be created from the UI; it must exist in the environment configuration.
 - Wiki generation no longer follows every document by default if a schedule is set — the schedule wins.
+- Upload admission answers 429 before anything is stored; a stored document whose parse job cannot be enqueued answers 503 and keeps a `failed` row for a later reparse.
+- Bootstrap administrator promotion needs both the configured email and the shared token; with no token configured, no account is promoted.
+- A failed migration is fatal at startup, and the tombstone purge only runs when a retention is configured.
 
 The upstream sections below describe the project as a whole, unchanged by this fork.
 

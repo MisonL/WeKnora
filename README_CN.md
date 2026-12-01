@@ -41,7 +41,7 @@
 
 ## 分叉改动
 
-本仓库是 [Tencent/WeKnora](https://github.com/Tencent/WeKnora) 的分叉。在上游之外，本分叉包含下列改动，以独立分叉方式维护并定期从 `upstream/main` 合并；分支、发布与合并约定见 [FORK.md](./FORK.md)。唯一的边界是：分叉自身的运营标识（主机、账号、桶、角色）不进入代码树，此处列出的内容都是通用的。
+本仓库是 [Tencent/WeKnora](https://github.com/Tencent/WeKnora) 的分叉。在上游之外，本分叉包含下列改动，以独立分叉方式维护并定期从 `upstream/main` 合并；当前基线是上游提交 `c3786353b`（2026-11-27），分支、发布与合并约定见 [FORK.md](./FORK.md)。唯一的边界是：分叉自身的运营标识（主机、账号、桶、角色）不进入代码树，此处列出的内容都是通用的。
 
 ### 新增功能
 
@@ -50,7 +50,9 @@
 | 通过 STS 使用 OSS（`ram_role_arn`） | 阿里云 OSS 凭据改为按实例通过 AssumeRole（`github.com/aliyun/credentials-go`）获取，不再依赖静态 AK。附带启动探针、STS 端点故障期间继续使用有效缓存凭据的退避策略，以及 `GET /system/admin/diagnostics/sts`（认证模式、刷新计数、令牌寿命、最近错误码；仅系统管理员）。 |
 | 存储写入闸门 | `ram_role_arn` 后端只能来自环境配置：不能通过 UI/API 创建或修改，且为只读（fail-closed），避免把某个空间的存储指向任意角色。 |
 | Wiki 定时生成 | 知识库可自行决定 Wiki 生成时机：`on_change`（默认，每篇文档触发一次）、`daily` 或 `weekly`，一天可配置多个时间点。窗口之间解析完成的文档会把摄入操作暂存，在下一个窗口统一消费，不再阻塞队列。已在知识库编辑器、`PUT /initialization/config` 与 `weknora kb schedule` 中开放。 |
-| 软删除墓碑清理 | 巡检现在会物理清理超过保留期的软删除文档（需显式开启 `WEKNORA_TOMBSTONE_RETENTION_DAYS`，`WEKNORA_TOMBSTONE_DRY_RUN` 可先演练），连同其 chunk、chunk 版本、向量、处理 span、队列项与标签关联一并删除。此前每次批量删除都会永久留下残留行。 |
+| 软删除墓碑清理 | 巡检现在会物理清理超过保留期的软删除文档（需显式开启 `WEKNORA_TOMBSTONE_RETENTION_DAYS`，`WEKNORA_TOMBSTONE_DRY_RUN` 可先演练），连同其 chunk、chunk 版本、向量、处理 span、队列项与标签关联一并删除。此前每次批量删除都会永久留下残留行。退款重试会先删除外部引擎中的向量再结算台账；知识库已被删除的文档由该库的删除任务结算。 |
+| 上传准入与解析预算 | 在途上传受 `UPLOAD_MAX_CONCURRENCY`、`UPLOAD_BIG_BYTES`、`UPLOAD_MAX_INFLIGHT_BYTES` 约束，其产生的解析任务受 `UPLOAD_MAX_BACKGROUND_BYTES`、`UPLOAD_MAX_BACKGROUND_JOBS` 约束。被拒绝的上传返回 429 并带 `Retry-After`；文档已保存但解析任务无法入队时返回 503 与 `resource.stored_unparsed`（2500）及 `knowledge_id`，不再留下永远停在 `pending` 的行。SDK 的上传改为边读磁盘边发送，每个请求体都有按声明大小推导的读取截止时间。 |
+| 引导管理员令牌 | 注册时提升平台管理员除匹配邮箱外，还必须在请求体中携带 `WEKNORA_BOOTSTRAP_SYSTEM_ADMIN_TOKEN`；共享链接注册（`POST /auth/register-by-invite`）同样透传 `bootstrap_token`。 |
 
 ### 修复
 
@@ -67,6 +69,15 @@
 | Chunk 插入 | 内嵌 `*types.Chunk` 自带的 `Flags` 字段使 GORM 绑定 NULL，绕过 `NOT NULL DEFAULT 1`，导致所有插入失败。 |
 | OCR 预算 | 密集页面在 5000 token 的 caption 预算处截断后整页丢弃。预算可配置（`OCR_MAX_TOKENS`，默认 16000），到预算时返回可用前缀，空表格单元的解码死循环会拒绝入库。 |
 | 数据库连接池 | 未设 `DB_MAX_OPEN_CONNS` 时使用 `database/sql` 的无上限默认值，并发突增会打开大量连接直到 Postgres 拒绝。现在默认上限 20，显式设置仍优先。 |
+| 宽口径请求头加密 | MCP 与模型自定义请求头中名为 `*access-key`、`*private-key`、`*password`、`*passphrase`、`*credential`、`Set-Cookie`、`*session` 的项与 API key 一样加密落库。 |
+| SSRF 防护 | 联网抓取与解析引擎的外呼共用一套加固后的拨号器：所有解析结果都必须落在 CIDR 白名单内，端口在受限端口检查前先做规范化，被禁的协议、端口或主机在建连前即失败。 |
+| Embed 渠道 | 与受管键（`knowledge_base_ids`、`skill_names` 等）在 Unicode 大小写折叠下等价的载荷键会先被剔除再写入渠道值；webhook 请求体中的 `session_id` 与路径不一致时拒绝；匿名 embed JSON 路由限制请求体大小。 |
+| 分块配置 | 所有写入路径（知识库创建/更新、文档 `process_config`、`/initialization/*`、`/chunker/preview`）执行同一套边界校验，`chunk_size` 或 `token_limit` 为 1 的配置无法再从其他入口绕过。 |
+| FAQ 导入租约 | 导入准入是每个知识库一把十分钟租约（`SET NX`，只有持有者可续期，Redis 不可用时 fail-closed）；替换模式的删除按计划读取的 seq id 与内容哈希做行级栅栏。 |
+| 重解析台账 | 重解析按替换语义更新存储计数而不是累加，退款与结算按 chunk 幂等。 |
+| 解析尝试栅栏 | attempt 号在每知识库的 advisory lock 下分配并原子插入；被取代的运行在触碰 chunk 或向量前即停止，失败清理只删除本次运行自己写入的 id。 |
+| 迁移门禁 | 迁移失败会中止启动，而不是带着旧 schema 继续服务；启动时还会拒绝缺少分叉必需列、或带有无效 PostgreSQL 索引的数据库。上游的 IM 索引迁移改为 000140 / SQLite 000056，避免与分叉的 OIDC 迁移撞号。 |
+| 日志脱敏 | 预签名 URL 的签名参数（`Signature`、`X-Amz-Signature`、`sig`）即使出现在 URL 值里也会在结构化日志中掩码。 |
 
 ### 构建、CI 与部署
 
@@ -82,6 +93,9 @@
 - AES 密钥是启动的硬性条件；空值或格式错误是启动错误，而不是静默降级。
 - OSS `ram_role_arn` 后端无法从 UI 创建，必须存在于环境配置中。
 - 设置了定时计划后，Wiki 生成不再跟随每篇文档——以计划为准。
+- 上传准入在保存任何内容之前就可能返回 429；已保存但解析任务无法入队的文档返回 503，并保留一行 `failed` 供之后重解析。
+- 引导管理员提升需要邮箱与共享令牌同时具备；未配置令牌时不会提升任何账号。
+- 迁移失败会中止启动；墓碑清理只在配置了保留期时运行。
 
 以下上游章节描述的是项目整体，本分叉未做改动。
 
