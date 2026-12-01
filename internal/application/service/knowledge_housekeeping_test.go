@@ -201,7 +201,7 @@ func newHousekeepingSvcWithInspector(db *gorm.DB, inspector interfaces.TaskInspe
 		// default of 2h+10min is just a constant scale factor.
 		DocumentProcessTimeout: 1 * time.Hour,
 	}}
-	return NewHousekeepingService(db, cfg, inspector, nil)
+	return NewHousekeepingService(db, cfg, inspector, nil, nil)
 }
 
 // TestHousekeeping_RecoversAbandoned exercises the happy path: a
@@ -237,6 +237,33 @@ func TestHousekeeping_RecoversPendingTaskMissingFromQueue(t *testing.T) {
 	).Row().Scan(&status))
 	assert.Equal(t, types.ParseStatusFailed, status,
 		"a stale pending row with no queue task must not remain pending forever")
+}
+
+// A document deleted while its parse run was still in flight keeps the
+// tombstone (deleted_at set) but can be left in a non-terminal parse status:
+// the delete flow writes deleted_at before the run's status transition lands.
+// Sweep A's scoped query never sees such a row and no other sweep owns a
+// finalizing tombstone, so it hangs with outstanding subtasks forever.
+func TestHousekeeping_RecoversSoftDeletedInFlightRow(t *testing.T) {
+	db := setupHousekeepingDB(t)
+	svc := newHousekeepingSvcForTest(db)
+	stale := time.Now().Add(-3 * time.Hour)
+	require.NoError(t, db.Exec(
+		`INSERT INTO knowledges (id, parse_status, pending_subtasks_count, updated_at, deleted_at)
+		 VALUES (?, ?, 1, ?, ?)`,
+		"kid-tombstone-finalizing", types.ParseStatusFinalizing, stale, stale).Error)
+
+	svc.runSweep(context.Background())
+
+	var status string
+	var pending int
+	require.NoError(t, db.Unscoped().Raw(
+		`SELECT parse_status, pending_subtasks_count FROM knowledges WHERE id = ?`,
+		"kid-tombstone-finalizing",
+	).Row().Scan(&status, &pending))
+	assert.Equal(t, types.ParseStatusFailed, status,
+		"a soft-deleted row stuck in flight must be recovered like a live one")
+	assert.Zero(t, pending)
 }
 
 func TestHousekeeping_PreservesPendingTaskStillQueued(t *testing.T) {

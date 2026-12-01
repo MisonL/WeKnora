@@ -146,6 +146,38 @@ func TestKnowledgeSpanRepo_NextAttempt(t *testing.T) {
 	assert.Equal(t, 1, other, "NextAttempt must scope to the knowledge_id")
 }
 
+// OpenAttempt allocates and inserts in one transaction, so the returned number
+// and the stored root row can never disagree (a bare MAX+1 let concurrent
+// reparses share an attempt).
+func TestKnowledgeSpanRepo_OpenAttemptAllocatesAndInserts(t *testing.T) {
+	repo, _ := setupSpanTestRepo(t)
+	ctx := context.Background()
+	kid := "kid-open"
+
+	first := &types.KnowledgeProcessingSpan{
+		KnowledgeID: kid, SpanID: "root-a",
+		Name: "knowledge_processing", Kind: types.SpanKindRoot, Status: types.SpanStatusRunning,
+	}
+	attempt, err := repo.OpenAttempt(ctx, first)
+	require.NoError(t, err)
+	assert.Equal(t, 1, attempt)
+	assert.Equal(t, 1, first.Attempt, "the row must carry the allocated attempt")
+
+	rows, err := repo.ListByAttempt(ctx, kid, 1)
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	assert.Equal(t, "root-a", rows[0].SpanID)
+
+	second := &types.KnowledgeProcessingSpan{
+		KnowledgeID: kid, SpanID: "root-b",
+		Name: "knowledge_processing", Kind: types.SpanKindRoot, Status: types.SpanStatusRunning,
+	}
+	attempt, err = repo.OpenAttempt(ctx, second)
+	require.NoError(t, err)
+	assert.Equal(t, 2, attempt)
+	assert.Equal(t, 2, second.Attempt)
+}
+
 // TestKnowledgeSpanRepo_CancelDescendants verifies the cascade walk:
 // failing a stage cancels every pending/running descendant in its
 // subtree, while terminal states (done/skipped/failed) are left intact.

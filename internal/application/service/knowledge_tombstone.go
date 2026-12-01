@@ -107,6 +107,11 @@ func (h *HousekeepingService) purgeTombstones(ctx context.Context) {
 		Model(&types.Knowledge{}).
 		Where("deleted_at IS NOT NULL AND deleted_at < ?", cutoff).
 		Where("parse_status <> ?", types.ParseStatusDeleting).
+		// A non-zero ledger means the refund never settled (for example a
+		// replacement whose retired-row cleanup failed at the vector delete).
+		// Purging it would delete the only record of the charge while the
+		// tenant meter still counts it, so leave it for a retried cleanup.
+		Where("(storage_size IS NULL OR storage_size = 0)").
 		Order("deleted_at ASC").
 		Limit(tombstonePurgeBatch).
 		Pluck("id", &ids).Error; err != nil {

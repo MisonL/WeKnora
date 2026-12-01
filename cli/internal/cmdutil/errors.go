@@ -70,6 +70,10 @@ const (
 	// failure is the target's own terminal state, not a transient transport
 	// issue. Maps to exit 1 via the fall-through bucket.
 	CodeOperationFailed ErrorCode = "operation.failed"
+	// CodeResourceStoredUnparsed marks an upload whose bytes were persisted but
+	// whose parse job never started. Retrying the upload stores a second copy,
+	// so the recovery is `doc reparse <knowledge_id>`, never a retry.
+	CodeResourceStoredUnparsed ErrorCode = "resource.stored_unparsed"
 	// CodeOperationCancelled marks a long-running command interrupted by a
 	// caught signal (SIGINT / SIGTERM after main.go's signal.NotifyContext
 	// fires). Distinct from CodeUserAborted (declined confirm prompt) — the
@@ -277,11 +281,17 @@ func Wrapf(code ErrorCode, cause error, format string, args ...any) *Error {
 // ClassifyHTTPErrorOutputs() in the acceptance/contract test, which
 // enumerates the codes this helper can yield.
 func WrapHTTP(cause error, format string, args ...any) *Error {
-	wrapped := Wrapf(ClassifyHTTPError(cause), cause, format, args...)
+	code := ClassifyHTTPError(cause)
+	var apiErr *sdk.APIError
+	if code == CodeServerError && errors.As(cause, &apiErr) && apiErr.Code == sdk.ServerErrKnowledgeEnqueueFailed {
+		// The upload was stored but its parse job could not be queued: the
+		// bytes exist, so a blind retry stores a second copy.
+		code = CodeResourceStoredUnparsed
+	}
+	wrapped := Wrapf(code, cause, format, args...)
 	// A server that states how long to wait should have that reach the caller:
 	// the retry envelope carries retry_after_seconds, and the agent protocol
 	// reads it instead of inventing a backoff.
-	var apiErr *sdk.APIError
 	if errors.As(cause, &apiErr) && apiErr.RetryAfter > 0 {
 		wrapped.RetryAfterSeconds = apiErr.RetryAfter
 	}
@@ -463,6 +473,7 @@ func AllCodes() []ErrorCode {
 		CodeSSEStreamAborted, CodeSessionCreateFailed,
 		// operation
 		CodeOperationTimeout, CodeOperationFailed, CodeOperationCancelled,
+		CodeResourceStoredUnparsed,
 		// internal catch-all
 		CodeInternalError,
 	}
@@ -476,14 +487,15 @@ func AllCodes() []ErrorCode {
 // IMPORTANT: keep in sync with the switch in ClassifyHTTPError.
 func ClassifyHTTPErrorOutputs() []ErrorCode {
 	return []ErrorCode{
-		CodeAuthUnauthenticated,   // 401
-		CodeAuthForbidden,         // 403
-		CodeResourceNotFound,      // 404
-		CodeResourceAlreadyExists, // 409
-		CodeServerRateLimited,     // 429
-		CodeServerError,           // 5xx / parse-failure / default
-		CodeInputInvalidArgument,  // 4xx (else)
-		CodeNetworkError,          // non-HTTP error
+		CodeAuthUnauthenticated,    // 401
+		CodeAuthForbidden,          // 403
+		CodeResourceNotFound,       // 404
+		CodeResourceAlreadyExists,  // 409
+		CodeServerRateLimited,      // 429
+		CodeServerError,            // 5xx / parse-failure / default
+		CodeInputInvalidArgument,   // 4xx (else)
+		CodeNetworkError,           // non-HTTP error
+		CodeResourceStoredUnparsed, // 503 code 2500 (stored, parse not queued)
 	}
 }
 

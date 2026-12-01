@@ -120,7 +120,14 @@ func runImport(ctx context.Context, svc FAQService, payloadPath string, opts imp
 			b.Error = err.Error()
 			run.Batches = append(run.Batches, b)
 			run.Stopped = "submit_failed"
-			return run, writeReportIfRequested(run, opts.Report)
+			submitErr := cmdutil.WrapHTTP(err, "submit FAQ import batch %d", i+1)
+			if reportErr := writeReportIfRequested(run, opts.Report); reportErr != nil {
+				return run, errors.Join(submitErr, reportErr)
+			}
+			// Keep the typed error (exit code, Retry-After, auth/reparse
+			// hints). Swallowing it into the run record turned every 429/401
+			// into exit 1 with no machine-readable reason.
+			return run, submitErr
 		}
 		b.TaskID = taskID
 		b.Status = "running"

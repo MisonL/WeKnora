@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"mime/multipart"
+	"time"
 
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/hibiken/asynq"
@@ -337,6 +338,21 @@ type KnowledgeRepository interface {
 	// statement so callers that flip several related fields (e.g. parse_status +
 	// error_message) cannot leave the row in a half-updated state.
 	UpdateKnowledgeColumns(ctx context.Context, id string, values map[string]interface{}) error
+	// MarkKnowledgeParseBudgetRefused records a parse that never started because
+	// the host was at its parse-work budget. It writes only the status columns and
+	// only while the row still belongs to the refused run: the row must be in a
+	// non-terminal parse state, unchanged since the caller loaded it, and (when
+	// attempt is positive) not already superseded by a newer attempt. Returns false
+	// when another writer won the race; the caller must not fall back to a full-row
+	// save.
+	MarkKnowledgeParseBudgetRefused(
+		ctx context.Context,
+		tenantID uint64,
+		knowledgeBaseID, knowledgeID string,
+		expectedUpdatedAt time.Time,
+		attempt int,
+		message string,
+	) (bool, error)
 	// UpdateActiveDeletingKnowledgeColumns updates an active, non-deleted knowledge row
 	// only when it is still in the transient deleting state.
 	UpdateActiveDeletingKnowledgeColumns(

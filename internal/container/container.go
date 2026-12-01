@@ -274,6 +274,12 @@ func BuildContainer(container *dig.Container) *dig.Container {
 	) // KBShareService must be registered before KnowledgeService and KnowledgeTagService
 	must(container.Provide(service.NewAgentShareService))
 	must(container.Provide(service.NewKnowledgeService))
+	// The tombstone refund retry needs the knowledge service's engine
+	// resolution to retry a failed vector delete. KnowledgeService is provided
+	// as its interface type, so bind the narrower capability explicitly.
+	must(container.Provide(func(ks interfaces.KnowledgeService) interfaces.TombstoneVectorCleaner {
+		return ks.(interfaces.TombstoneVectorCleaner)
+	}))
 	must(container.Provide(service.NewSpanTracker))
 	must(container.Provide(service.NewChunkService))
 	must(container.Provide(service.NewKnowledgeTagService))
@@ -1136,12 +1142,12 @@ func initDatabase(cfg *config.Config) (*gorm.DB, error) {
 		// Run base migrations (all versioned migrations including embeddings)
 		// The embeddings migration will be conditionally executed based on skip_embedding parameter in DSN
 		if err := database.RunMigrationsWithOptions(migrateDSN, migrationOpts); err != nil {
-			// Log warning but don't fail startup - migrations might be handled externally
-			logger.Warnf(context.Background(), "Database migration failed: %v", err)
-			logger.Warnf(
-				context.Background(),
-				"Continuing with application startup. Please run migrations manually if needed.",
-			)
+			// Starting on an un-migrated schema runs every query against a
+			// shape the code does not expect; the old warn-and-continue made the
+			// process look healthy while /health (and every probe) stayed green.
+			// Fail startup instead. Deployments that migrate out-of-band set
+			// AUTO_MIGRATE=false and keep their own ordering.
+			return nil, fmt.Errorf("database migration failed: %w", err)
 		}
 
 		// Post-migration: resolve __pending_env__ storage provider markers for historical KBs.
@@ -1157,8 +1163,28 @@ func initDatabase(cfg *config.Config) (*gorm.DB, error) {
 		if err := types.LoadBuiltinModelsConfig(context.Background(), db, config.ConfigDir()); err != nil {
 			logger.Warnf(context.Background(), "Load builtin models config failed: %v", err)
 		}
+		// A cancelled CREATE INDEX CONCURRENTLY leaves an INVALID index that
+		// IF NOT EXISTS then skips on replay: the migration reports success and
+		// the planner never uses the index. Refuse to start instead of running
+		// with a silently missing index. This runs outside the AUTO_MIGRATE
+		// branch: an out-of-band migration can leave the same INVALID index, and
+		// the check only reads catalog state.
+		if err := verifyNoInvalidIndexes(db); err != nil {
+			return nil, err
+		}
 	} else {
 		logger.Infof(context.Background(), "Auto-migration is disabled (AUTO_MIGRATE=false)")
+		if err := verifyNoInvalidIndexes(db); err != nil {
+			return nil, err
+		}
+	}
+
+	// A migration version can be correct while a required column is missing: an
+	// upstream database uses the same PostgreSQL 137 / SQLite 53 slots as the
+	// fork's OIDC migration, so golang-migrate never replays it. Verify the
+	// columns this build queries rather than trusting the stamp alone.
+	if err := verifyRequiredSchemaColumns(db); err != nil {
+		return nil, err
 	}
 
 	// Get underlying SQL DB object
@@ -2415,4 +2441,87 @@ func wireUploadWorkQueueProbe(inspector interfaces.TaskInspector) {
 		}
 		return out, nil
 	})
+}
+
+// requiredSchemaColumns lists columns a migration stamp cannot vouch for. An
+// upstream 0.9.1 database uses the same migration slots as the fork's OIDC
+// migration (PostgreSQL 000137 / SQLite 000053), so golang-migrate treats the
+// fork's OIDC DDL as already applied and never replays it. The version stamp
+// then looks current while queries against these columns fail at runtime.
+//
+// The columns come from different migrations: users.oidc_issuer/oidc_subject
+// from 000137 (SQLite 000053), auth_tokens.reuse_marked from 000138 (SQLite
+// 000054) and chunks.vector_refunded_at from 000139 (SQLite 000055).
+var requiredSchemaColumns = []struct{ table, column string }{
+	{"users", "oidc_issuer"},
+	{"users", "oidc_subject"},
+	{"auth_tokens", "reuse_marked"},
+	{"chunks", "vector_refunded_at"},
+}
+
+func verifyRequiredSchemaColumns(db *gorm.DB) error {
+	var missing []string
+	for _, column := range requiredSchemaColumns {
+		var count int64
+		var err error
+		switch db.Dialector.Name() {
+		case "postgres":
+			err = db.Raw(
+				`SELECT count(*) FROM information_schema.columns
+				 WHERE table_schema = current_schema() AND table_name = ? AND column_name = ?`,
+				column.table, column.column).Scan(&count).Error
+		case "sqlite":
+			err = db.Raw(
+				fmt.Sprintf(`SELECT count(*) FROM pragma_table_info('%s') WHERE name = ?`, column.table),
+				column.column).Scan(&count).Error
+		default:
+			err = fmt.Errorf("unsupported dialector %q", db.Dialector.Name())
+		}
+		if err != nil {
+			return fmt.Errorf("schema self-check failed for %s.%s: %w", column.table, column.column, err)
+		}
+		if count == 0 {
+			missing = append(missing, column.table+"."+column.column)
+		}
+	}
+	if len(missing) > 0 {
+		return fmt.Errorf(
+			"database is missing columns this build requires: %s; "+
+				"an upstream 0.9.1 database occupies the same migration slots as the fork's OIDC migration, "+
+				"so that migration never replays automatically. Apply the missing migrations manually "+
+				"(migrations/versioned/*.up.sql are idempotent: 000137 OIDC identity, 000138 token reuse mark, "+
+				"000139 chunk refund mark) or restore a fork-format backup",
+			strings.Join(missing, ", "))
+	}
+	return nil
+}
+
+// verifyNoInvalidIndexes fails startup when PostgreSQL still carries an index
+// its build never finished. CREATE INDEX CONCURRENTLY cannot run inside a
+// transaction, so a cancelled build leaves indisvalid=false; a dirty-state
+// recovery then replays the migration and IF NOT EXISTS skips the bad index.
+func verifyNoInvalidIndexes(db *gorm.DB) error {
+	if db.Dialector.Name() != "postgres" {
+		return nil
+	}
+	var names []string
+	err := db.Raw(`
+		SELECT c.relname
+		FROM pg_index i
+		JOIN pg_class c ON c.oid = i.indexrelid
+		JOIN pg_class t ON t.oid = i.indrelid
+		JOIN pg_namespace n ON n.oid = t.relnamespace
+		WHERE NOT i.indisvalid AND n.nspname = current_schema()
+		ORDER BY c.relname`).Scan(&names).Error
+	if err != nil {
+		return fmt.Errorf("invalid-index self-check failed: %w", err)
+	}
+	if len(names) > 0 {
+		return fmt.Errorf(
+			"database has invalid indexes left by an interrupted CONCURRENTLY build: %s; "+
+				"drop and recreate each one (DROP INDEX CONCURRENTLY IF EXISTS <name>; then run the migration again) "+
+				"before starting this build",
+			strings.Join(names, ", "))
+	}
+	return nil
 }

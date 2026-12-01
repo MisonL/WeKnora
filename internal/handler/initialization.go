@@ -543,6 +543,10 @@ func (h *InitializationHandler) UpdateKBConfig(c *gin.Context) {
 		c.Error(err)
 		return
 	}
+	if err := kb.ChunkingConfig.Validate(); err != nil {
+		c.Error(errors.NewBadRequestError(err.Error()))
+		return
+	}
 
 	// 保存更新后的知识库
 	if err := h.kbRepository.UpdateKnowledgeBase(ctx, kb); err != nil {
@@ -718,6 +722,11 @@ func (h *InitializationHandler) InitializeByKB(c *gin.Context) {
 	}
 
 	h.applyKnowledgeBaseInitialization(kb, req, processedModels)
+
+	if err := kb.ChunkingConfig.Validate(); err != nil {
+		c.Error(errors.NewBadRequestError(err.Error()))
+		return
+	}
 
 	if err := h.kbRepository.UpdateKnowledgeBase(ctx, kb); err != nil {
 		logger.ErrorWithFields(ctx, err, map[string]interface{}{"kbId": utils.SanitizeForLog(kbIdStr)})

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strings"
 
+	apprepo "github.com/Tencent/WeKnora/internal/application/repository"
 	"github.com/Tencent/WeKnora/internal/application/service/retriever"
 	apperrors "github.com/Tencent/WeKnora/internal/errors"
 	"github.com/Tencent/WeKnora/internal/logger"
@@ -820,6 +821,52 @@ func (s *knowledgeService) cleanupKnowledgeResources(ctx context.Context, knowle
 	}
 
 	return cleanupErr
+}
+
+// DeleteTombstoneVectors retries the vector-store delete for a document that
+// is already soft-deleted, typically one whose original cleanup failed at
+// this exact step. Only the engine is touched: the refund settlement owns the
+// ledger and the tombstone purge owns the chunk rows. A missing embedding
+// model means the document was never indexed, so there is nothing to delete.
+func (s *knowledgeService) DeleteTombstoneVectors(
+	ctx context.Context, tenantID uint64, knowledge *types.Knowledge,
+) error {
+	if knowledge == nil || knowledge.EmbeddingModelID == "" {
+		return nil
+	}
+	tenant, err := s.tenantRepo.GetTenantByID(ctx, tenantID)
+	if err != nil {
+		return fmt.Errorf("load tenant %d: %w", tenantID, err)
+	}
+	if tenant == nil {
+		return fmt.Errorf("tenant %d not found", tenantID)
+	}
+	ctx = context.WithValue(ctx, types.TenantInfoContextKey, tenant)
+	kb, err := knowledgeWriteKB(ctx, s.kbService, knowledge)
+	if err != nil {
+		// A knowledge base deleted after its document was tombstoned can no
+		// longer resolve a vector store, and its own delete task already owns
+		// the engine cleanup. Refusing here would block the refund (and the
+		// tombstone purge) forever, so there is nothing addressable left.
+		if errors.Is(err, apprepo.ErrKnowledgeBaseNotFound) {
+			logger.Warnf(ctx,
+				"[Tombstone] knowledge base %s is gone; skipping vector retry for %s",
+				knowledge.KnowledgeBaseID, knowledge.ID)
+			return nil
+		}
+		return fmt.Errorf("resolve knowledge base for %s: %w", knowledge.ID, err)
+	}
+	engine, err := retriever.CreateRetrieveEngineForKB(
+		ctx, s.retrieveEngine, s.ownership, tenantID, kb.VectorStoreID)
+	if err != nil {
+		return fmt.Errorf("resolve vector store for %s: %w", knowledge.ID, err)
+	}
+	model, err := s.modelService.GetEmbeddingModel(ctx, knowledge.EmbeddingModelID)
+	if err != nil {
+		return fmt.Errorf("load embedding model %s: %w", knowledge.EmbeddingModelID, err)
+	}
+	return engine.DeleteByKnowledgeIDList(
+		ctx, []string{knowledge.ID}, model.GetDimensions(), knowledge.Type)
 }
 
 // ProcessKnowledgeListDelete handles Asynq knowledge list delete tasks

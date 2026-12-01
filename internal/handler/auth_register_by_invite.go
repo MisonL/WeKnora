@@ -26,6 +26,10 @@ type registerByInviteRequest struct {
 	Email    string `json:"email"    binding:"required,email"`
 	Username string `json:"username" binding:"required"`
 	Password string `json:"password" binding:"required,min=6"`
+	// BootstrapToken carries the deployment's WEKNORA_BOOTSTRAP_SYSTEM_ADMIN_TOKEN.
+	// Invite-only deployments cannot use self-serve registration, so this is
+	// their only route to promote the first system administrator.
+	BootstrapToken string `json:"bootstrap_token,omitempty"`
 }
 
 // invitationLookupResponse is the public projection of a share-link
@@ -110,6 +114,7 @@ func (h *AuthHandler) LookupInvitationByToken(c *gin.Context) {
 // @Summary      使用共享链接注册
 // @Description  通过共享邀请链接 token 完成注册，仅 self_serve / invite_register 模式允许。
 // @Description  注册者自填邮箱（与 token 不绑定）；注册成功后自动加入对应空间。
+// @Description  可选的 bootstrap_token 携带 WEKNORA_BOOTSTRAP_SYSTEM_ADMIN_TOKEN，使 invite_register 部署也能提升首个系统管理员。
 // @Tags         认证
 // @Accept       json
 // @Produce      json
@@ -186,6 +191,7 @@ func (h *AuthHandler) RegisterByInvite(c *gin.Context) {
 		Username:           req.Username,
 		Email:              req.Email,
 		Password:           req.Password,
+		BootstrapToken:     req.BootstrapToken,
 		TenantProvisioning: types.TenantProvisioningTenantless,
 	})
 	if err != nil {

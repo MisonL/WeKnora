@@ -207,6 +207,8 @@ func identToErrorCode(name string) (cmdutil.ErrorCode, bool) {
 		return cmdutil.CodeOperationFailed, true
 	case "CodeOperationCancelled":
 		return cmdutil.CodeOperationCancelled, true
+	case "CodeResourceStoredUnparsed":
+		return cmdutil.CodeResourceStoredUnparsed, true
 	case "CodeInternalError":
 		return cmdutil.CodeInternalError, true
 	}

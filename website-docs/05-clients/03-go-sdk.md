@@ -451,7 +451,7 @@ if errors.As(err, &apiErr) {
 }
 ```
 
-`Code` 为响应体中的结构化错误码；解析器同时接受旧的顶层 `{"code":N}` 与本服务端的 `{"success":false,"error":{"code":N,...}}`。包内提供常量 `ServerErrBadRequest`(1000) 至 `ServerErrValidation`(1010)，以及 `ServerErrKnowledgeEnqueueFailed`(2500；上传已存但解析任务未入队，`details` 带 `knowledge_id`/`title`/`parse_status`)。`APIError.RetryAfter` 为 `Retry-After` 头解析出的等待秒数（只解析整数秒），429/503 时用它决定何时重试。`Error()` 保持 `"HTTP error <status>: <body>"` 的旧格式以兼容字符串匹配的消费者。
+`Code` 为响应体中的结构化错误码；解析器同时接受旧的顶层 `{"code":N}` 与本服务端的 `{"success":false,"error":{"code":N,...}}`。包内提供常量 `ServerErrBadRequest`(1000) 至 `ServerErrPayloadTooLarge`(1011)，以及 `ServerErrKnowledgeEnqueueFailed`(2500；上传已存但解析任务未入队，`details` 带 `knowledge_id`/`title`/`parse_status`)。`APIError.Details` 同时从顶层 `details` 和服务端信封 `error.details` 解析。`APIError.RetryAfter` 为 `Retry-After` 头解析出的等待秒数（只解析整数秒），429/503 时用它决定何时重试。`Error()` 保持 `"HTTP error <status>: <body>"` 的旧格式以兼容字符串匹配的消费者。
 
 ### 流层：`SSEStreamError`（`client/stream_errors.go`）
 

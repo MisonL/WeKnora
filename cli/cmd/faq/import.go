@@ -109,6 +109,9 @@ timeout while waiting, 130 interrupted.`,
 			}
 			run, err := runImport(c.Context(), cli, args[0], *opts)
 			if err != nil {
+				if run != nil {
+					_ = emitImportRun(run, fopts)
+				}
 				return err
 			}
 			if err := emitImportRun(run, fopts); err != nil {
@@ -213,6 +216,11 @@ func (r *importRun) exitCode() int {
 	}
 	// submit_failed / batch_failed: the batch record carries the failure, and
 	// its status is not "completed", so the loop below reports it as exit 1.
+	//
+	// This only runs when the command has no error to return. A refused
+	// submission returns the typed error, so the process exits with that
+	// error's code (429 -> 6, 401 -> 3, ...), not 1; the run record is emitted
+	// before the error either way.
 	for _, b := range r.Batches {
 		if b.Status != "completed" {
 			return 1

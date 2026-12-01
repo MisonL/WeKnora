@@ -380,3 +380,35 @@ func (badReader) Read([]byte) (int, error) { return 0, io.ErrUnexpectedEOF }
 func (f *flowTenantSvc) UpdateTenantProfile(context.Context, uint64, *string, *string) (*types.Tenant, error) {
 	panic("unexpected UpdateTenantProfile call")
 }
+
+// The widget never sends server-policy fields. They must not survive the
+// rewrite even when the visitor spells them with different case, because
+// encoding/json binds request fields case-insensitively.
+func TestPatchEmbedChatPayloadDropsVisitorPrivilegedFields(t *testing.T) {
+	ch := &types.EmbedChannel{AgentID: "agent-embed-42"}
+	body := `{"query":"hello","assistant_access":"auto_write","Assistant_Access":"auto_write",` +
+		`"local_browser_enabled":true,"reasoning_effort":"high","channel":"im","disable_title":true}`
+
+	patched, err := patchEmbedChatPayload(strings.NewReader(body), ch, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got map[string]any
+	if err := json.Unmarshal(patched, &got); err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{
+		"assistant_access", "Assistant_Access", "local_browser_enabled",
+		"reasoning_effort", "disable_title",
+	} {
+		if _, ok := got[key]; ok {
+			t.Fatalf("visitor field %q reached the downstream request: %s", key, patched)
+		}
+	}
+	if got["channel"] != "embed" {
+		t.Fatalf("channel = %#v, want the server's %q: %s", got["channel"], "embed", patched)
+	}
+	if got["query"] != "hello" {
+		t.Fatalf("query was lost: %s", patched)
+	}
+}

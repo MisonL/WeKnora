@@ -3,6 +3,7 @@ package doc
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -312,6 +313,24 @@ func runUpload(ctx context.Context, opts *UploadOptions, fopts *cmdutil.FormatOp
 			// so WrapHTTP would misclassify it as network.error.
 			return existingDocumentError(err, k, "file already uploaded to this knowledge base")
 		}
+		if id := storedKnowledgeID(err); id != "" {
+			// The bytes are already stored; only the parse job failed to start.
+			// Retrying the upload stores a second copy (the duplicate check
+			// skips failed rows), so point at reparse instead.
+			typed := cmdutil.NewError(cmdutil.CodeResourceStoredUnparsed,
+				fmt.Sprintf("upload stored knowledge %s but its parse job did not start", id)).
+				WithHint("run `weknora doc reparse " + id + "` instead of uploading the file again").
+				WithRetryArgv([]string{"weknora", "doc", "reparse", id}).
+				WithDetail(map[string]string{"knowledge_id": id})
+			// A 429 carries the server's Retry-After; keep it even though this
+			// error is classified as stored (the caller may want to reparse
+			// after that wait instead of immediately).
+			var apiErr *sdk.APIError
+			if errors.As(err, &apiErr) && apiErr.RetryAfter > 0 {
+				typed.RetryAfterSeconds = apiErr.RetryAfter
+			}
+			return typed
+		}
 		return cmdutil.WrapHTTP(err, "upload %s", path)
 	}
 	return renderUploadSuccess(k, fopts, "Uploaded", opts.Name, path)
@@ -323,4 +342,21 @@ func existingDocumentError(cause error, k *sdk.Knowledge, message string) *cmdut
 		return err.WithDetail(map[string]string{"knowledge_id": k.ID})
 	}
 	return err
+}
+
+// storedKnowledgeID extracts details.knowledge_id from an upload error. The
+// server attaches it when the row was persisted but the parse job could not be
+// enqueued or admitted (429 parse budget, 503 code 2500).
+func storedKnowledgeID(err error) string {
+	var apiErr *sdk.APIError
+	if !errors.As(err, &apiErr) || len(apiErr.Details) == 0 {
+		return ""
+	}
+	var details struct {
+		KnowledgeID string `json:"knowledge_id"`
+	}
+	if json.Unmarshal(apiErr.Details, &details) != nil {
+		return ""
+	}
+	return details.KnowledgeID
 }

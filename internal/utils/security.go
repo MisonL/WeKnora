@@ -269,6 +269,30 @@ var restrictedHostSuffixes = []string{
 // restrictedPorts contains non-HTTP service ports that user-controlled URLs
 // must not reach. It is checked both during URL validation and again at dial
 // time so dynamically discovered URLs cannot bypass the input boundary.
+// IsRestrictedPort reports whether a port names a blocked service, after
+// normalising leading zeros and service names the way net.Dial does. Exported
+// for callers that build their own dialers or renderers and cannot rely on
+// SSRFSafeDialContext.
+func IsRestrictedPort(port string) bool { return isRestrictedPort(port) }
+
+// isRestrictedPort reports whether a port string names a blocked service.
+// The port arrives straight from the URL or the dial address, so "06379" or
+// "postgresql" reach net.Dial as 6379/5432; comparing the raw string would let
+// both through.
+func isRestrictedPort(port string) bool {
+	if port == "" {
+		return false
+	}
+	if restrictedPorts[port] {
+		return true
+	}
+	n, err := net.LookupPort("tcp", port)
+	if err != nil {
+		return false
+	}
+	return restrictedPorts[strconv.Itoa(n)]
+}
+
 var restrictedPorts = map[string]bool{
 	"22":    true, // SSH
 	"23":    true, // Telnet
@@ -413,7 +437,7 @@ func isSSRFSafeURL(rawURL string) (bool, string) {
 	// proxied or intercepted resolver turns this verdict into a DNS failure
 	// (or a restricted-IP verdict) and the caller loses the actionable reason.
 	port := parsed.Port()
-	if restrictedPorts[port] {
+	if isRestrictedPort(port) {
 		return false, fmt.Sprintf("port %s is blocked for security reasons", port)
 	}
 
@@ -879,23 +903,55 @@ func SSRFSafeDialContext(ctx context.Context, network, addr string) (net.Conn, e
 		return nil, fmt.Errorf("invalid address %s: %w", addr, err)
 	}
 
-	// Whitelisted hosts bypass all dial-time SSRF checks, consistent with
-	// ValidateURLForSSRF which skips isSSRFSafeURL for whitelisted hosts.
-	// NOTE: This intentionally relaxes DNS-rebinding protection for whitelisted
-	// hosts. Admins must ensure whitelisted domains are under their control.
-	if IsSystemProxy(addr) || IsSSRFWhitelisted(host) {
+	// A whitelisted *name* is an admin statement about the domain, so it keeps
+	// the historical bypass. A name that matched only through a whitelisted
+	// CIDR is not trusted the same way: the match depends on DNS, so resolve
+	// once, require every answer to stay inside the whitelist, and dial the
+	// validated IPs instead of letting the dialer resolve again.
+	if IsSystemProxy(addr) || isSSRFWhitelistedByName(host) {
 		dialer := &net.Dialer{
 			Timeout:   OutboundDialTimeout(),
 			KeepAlive: 30 * time.Second,
 		}
 		return dialer.DialContext(ctx, network, addr)
 	}
+	if IsSSRFWhitelisted(host) {
+		if isRestrictedPort(port) {
+			return nil, fmt.Errorf("connection blocked: port %s is restricted", port)
+		}
+		ips, err := net.DefaultResolver.LookupIPAddr(ctx, host)
+		if err != nil {
+			return nil, fmt.Errorf("DNS resolution failed for %s: %w", host, err)
+		}
+		if len(ips) == 0 {
+			return nil, fmt.Errorf("DNS resolution returned no addresses for %s", host)
+		}
+		for _, ipAddr := range ips {
+			if !ssrfWhitelistContainsIP(ipAddr.IP) {
+				return nil, fmt.Errorf("connection blocked: %s resolved outside the whitelisted ranges (%s)",
+					host, ipAddr.IP.String())
+			}
+		}
+		dialer := &net.Dialer{
+			Timeout:   OutboundDialTimeout(),
+			KeepAlive: 30 * time.Second,
+		}
+		var lastErr error
+		for _, ipAddr := range ips {
+			conn, dialErr := dialer.DialContext(ctx, network, net.JoinHostPort(ipAddr.IP.String(), port))
+			if dialErr == nil {
+				return conn, nil
+			}
+			lastErr = dialErr
+		}
+		return nil, fmt.Errorf("failed to connect to whitelisted addresses for %s: %w", host, lastErr)
+	}
 	// Whitelist-only mode refuses a non-whitelisted NAME before the lookup
 	// below; an address is left to the checks that follow (#3378).
 	if err := CheckDialWhitelistOnly(host); err != nil {
 		return nil, fmt.Errorf("connection blocked: %w", err)
 	}
-	if restrictedPorts[port] {
+	if isRestrictedPort(port) {
 		return nil, fmt.Errorf("connection blocked: port %s is restricted", port)
 	}
 
@@ -1166,13 +1222,32 @@ func IsSSRFWhitelisted(hostname string) bool {
 	if wl == nil || len(wl.cidrNets) == 0 || net.ParseIP(hostname) != nil || SSRFWhitelistOnlyEnabled() {
 		return false
 	}
-	if ips, err := net.LookupIP(hostname); err == nil {
+	if ips, err := net.LookupIP(hostname); err == nil && len(ips) > 0 {
+		// Every answer must be inside the whitelist. Accepting a hostname
+		// because one of several answers matched let an attacker-controlled
+		// name inherit whitelist treatment (and the dialer's exemption from
+		// restricted-IP checks) while a later resolution returned 127.0.0.1
+		// or a metadata address.
 		for _, ip := range ips {
-			for _, cidr := range wl.cidrNets {
-				if cidr.Contains(ip) {
-					return true
-				}
+			if !ssrfWhitelistContainsIP(ip) {
+				return false
 			}
+		}
+		return true
+	}
+	return false
+}
+
+// ssrfWhitelistContainsIP reports whether one resolved address is covered by
+// the configured CIDR whitelist.
+func ssrfWhitelistContainsIP(ip net.IP) bool {
+	wl := loadSSRFWhitelist()
+	if wl == nil {
+		return false
+	}
+	for _, cidr := range wl.cidrNets {
+		if cidr.Contains(ip) {
+			return true
 		}
 	}
 	return false

@@ -19,11 +19,22 @@ type quotaChunkRepo struct {
 	interfaces.ChunkRepository
 	created             bool
 	deletesAfterCreated int
+	deletedIDs          []string
 }
 
 func (r *quotaChunkRepo) DeleteChunksByKnowledgeID(context.Context, uint64, string) error {
 	if r.created {
 		r.deletesAfterCreated++
+	}
+	return nil
+}
+
+// The quota branches clean up by the chunk ids this run inserted, so only a
+// delete that follows CreateChunks counts as cleaning up this attempt.
+func (r *quotaChunkRepo) DeleteChunks(_ context.Context, _ uint64, ids []string) error {
+	if r.created {
+		r.deletesAfterCreated++
+		r.deletedIDs = append(r.deletedIDs, ids...)
 	}
 	return nil
 }

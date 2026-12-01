@@ -20,6 +20,7 @@ import (
 	"github.com/Tencent/WeKnora/internal/storageurl"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/Tencent/WeKnora/internal/types/interfaces"
+	"github.com/Tencent/WeKnora/internal/uploadgate"
 	secutils "github.com/Tencent/WeKnora/internal/utils"
 	"github.com/gin-gonic/gin"
 	"github.com/redis/go-redis/v9"
@@ -483,6 +484,29 @@ func (h *EmbedChannelHandler) EmbedLoadMessages(c *gin.Context) {
 	h.messageHandler.LoadMessages(c)
 }
 
+// deleteEmbedPayloadKey removes every spelling of a payload key that Go's JSON
+// binding would still map onto the same struct field. Request decoding matches
+// field tags case-insensitively, so deleting only the canonical spelling
+// leaves an "Agent_ID"/"Assistant_Access" variant alive. Underscore-insensitive
+// spellings are not matched by encoding/json and need no special handling.
+func deleteEmbedPayloadKey(payload map[string]interface{}, key string) {
+	for existing := range payload {
+		if strings.EqualFold(existing, key) {
+			delete(payload, existing)
+		}
+	}
+}
+
+// setEmbedPayloadKey removes every spelling of key that encoding/json would
+// bind to the same field, then writes the channel's value. Plain assignment is
+// not enough: JSON field names are matched with unicode.SimpleFold, so
+// "Knowledge_ids" (U+212A) binds to knowledge_ids, sorts after the ASCII
+// spelling when marshalled, and overwrites the channel's value on decode.
+func setEmbedPayloadKey(payload map[string]interface{}, key string, value interface{}) {
+	deleteEmbedPayloadKey(payload, key)
+	payload[key] = value
+}
+
 func (h *EmbedChannelHandler) EmbedStopSession(c *gin.Context) {
 	if err := h.ensureEmbedSession(c); err != nil {
 		return
@@ -615,7 +639,11 @@ func (h *EmbedChannelHandler) EmbedResolveAgentPrompt(c *gin.Context) {
 }
 
 type embedWebhookEventRequest struct {
-	Type      string `json:"type"`
+	Type string `json:"type"`
+	// SessionID is accepted for older clients but must match the path. The path
+	// value is the one ensureEmbedSession verified (session ownership + signed
+	// handle), so trusting the body would let a visitor holding their own handle
+	// relay an event as any other session in the same channel.
 	SessionID string `json:"session_id"`
 	Query     string `json:"query"`
 	Content   string `json:"content"`
@@ -651,12 +679,31 @@ func (h *EmbedChannelHandler) EmbedRelayWebhookEvent(c *gin.Context) {
 	if content := strings.TrimSpace(req.Content); content != "" {
 		payload["content"] = content
 	}
-	sessionID := strings.TrimSpace(req.SessionID)
-	if sessionID == "" {
-		sessionID = secutils.SanitizeForLog(c.Param("session_id"))
+	sessionID := secutils.SanitizeForLog(c.Param("session_id"))
+	// The body may repeat the session id for compatibility, but it cannot
+	// choose a different one: ensureEmbedSession validated the path session.
+	if bodySession := strings.TrimSpace(req.SessionID); bodySession != "" && bodySession != sessionID {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "session_id in body must match the path"})
+		return
 	}
 	service.DispatchEmbedWebhook(ch, eventType, sessionID, payload)
 	c.JSON(http.StatusOK, gin.H{"success": true})
+}
+
+// admitEmbedUpload charges the process-wide upload budget for an embed chat
+// body that may carry inline attachments. It returns nil when the channel has
+// uploads disabled (the small-body cap is the only bound needed) or when the
+// caller has no body.
+func admitEmbedUpload(c *gin.Context, ch *types.EmbedChannel) (*uploadgate.Slot, error) {
+	if ch == nil || !ch.AllowFileUpload || c.Request == nil {
+		return nil, nil
+	}
+	declared := c.Request.ContentLength
+	if declared <= 0 {
+		// Unknown length: reserve the largest body this route accepts.
+		declared = embedChatJSONMaxBytes
+	}
+	return uploadgate.Acquire(declared)
 }
 
 func (h *EmbedChannelHandler) delegateEmbedChat(c *gin.Context, agentMode bool) {
@@ -664,6 +711,20 @@ func (h *EmbedChannelHandler) delegateEmbedChat(c *gin.Context, agentMode bool) 
 	if !ok {
 		c.JSON(http.StatusUnauthorized, gin.H{"error": "unauthorized"})
 		return
+	}
+	// Inline attachments in an embed chat body are decoded and written to
+	// storage, but they never passed the process-wide upload budget: a channel
+	// with allow_file_upload can be driven by anonymous visitors at 135 MiB per
+	// request with only a per-IP rate limit. Charge the same budget the
+	// knowledge upload and pre-uploaded attachment handlers use, before the
+	// body is read, and hold it until the delegated handler returns.
+	slot, admissionErr := admitEmbedUpload(c, ch)
+	if admissionErr != nil {
+		c.Error(admissionErr)
+		return
+	}
+	if slot != nil {
+		defer slot.Release()
 	}
 	patched, ok := h.readEmbedChatPayload(c, ch, agentMode)
 	if !ok {
@@ -690,7 +751,14 @@ func (h *EmbedChannelHandler) delegateEmbedChat(c *gin.Context, agentMode bool) 
 func (h *EmbedChannelHandler) readEmbedChatPayload(
 	c *gin.Context, ch *types.EmbedChannel, agentMode bool,
 ) ([]byte, bool) {
-	limitJSONBody(c, embedChatJSONMaxBytes)
+	// A channel that does not accept attachments only carries a query and a
+	// couple of flags; the attachment-sized cap would let a visitor make the
+	// process buffer 135 MiB that is deleted after decoding.
+	capBytes := int64(embedChatJSONMaxBytes)
+	if !ch.AllowFileUpload {
+		capBytes = embedSmallJSONMaxBytes
+	}
+	limitJSONBody(c, capBytes)
 	if err := h.ensureEmbedSession(c); err != nil {
 		return nil, false
 	}
@@ -792,11 +860,17 @@ func patchEmbedChatPayload(body io.Reader, ch *types.EmbedChannel, agentMode boo
 	if payload == nil {
 		payload = make(map[string]any)
 	}
-	payload["agent_id"] = ch.AgentID
+	// AgentID has no SimpleFold alias (ɡ U+0261 does not fold to g), but the
+	// helper keeps every channel-owned field under one rule.
+	setEmbedPayloadKey(payload, "agent_id", ch.AgentID)
 	// The channel's agent belongs to the channel's workspace; a visitor-supplied
 	// source workspace would switch it to another workspace's share of that ID.
-	delete(payload, types.AgentSourceTenantIDParam)
-	payload["knowledge_base_ids"] = []string{}
+	deleteEmbedPayloadKey(payload, types.AgentSourceTenantIDParam)
+	// Overwriting a key (instead of deleting it) is not enough: encoding/json
+	// folds names with unicode.SimpleFold, so "Knowledge_base_ids" (U+212A) binds
+	// to the same field, sorts after the ASCII key when marshalled, and wins.
+	// setEmbedPayloadKey deletes every folded spelling first, so the channel's
+	// value is the only one left.
 	// Visitors are anonymous and run as Viewer of the whole channel workspace.
 	// Explicit targets (documents, tags, @mentions) and a model override are
 	// only honored within an agent's scope for shared agents, so for a
@@ -805,29 +879,46 @@ func patchEmbedChatPayload(body io.Reader, ch *types.EmbedChannel, agentMode boo
 	// retrieve only when mentioned. The widget never sends any of them;
 	// retrieval follows the channel agent. (suggestion_attribution is sent,
 	// and is validated against the session's recorded suggestions.)
-	payload["knowledge_ids"] = []string{}
-	payload["tag_ids"] = []string{}
-	payload["mentioned_items"] = []any{}
-	payload["skill_names"] = []string{}
-	delete(payload, "summary_model_id")
-	delete(payload, "question_origin")
-	delete(payload, "page_context")
+	setEmbedPayloadKey(payload, "knowledge_base_ids", []string{})
+	setEmbedPayloadKey(payload, "knowledge_ids", []string{})
+	setEmbedPayloadKey(payload, "tag_ids", []string{})
+	setEmbedPayloadKey(payload, "mentioned_items", []any{})
+	setEmbedPayloadKey(payload, "skill_names", []string{})
+	deleteEmbedPayloadKey(payload, "summary_model_id")
+	deleteEmbedPayloadKey(payload, "question_origin")
+	deleteEmbedPayloadKey(payload, "page_context")
+	// Visitor-supplied run options that the widget never sends. Each one
+	// changes the turn's server-side policy or cost: assistant_access can pick
+	// a different approval level within the ceiling, local_browser_enabled
+	// registers an extra tool, reasoning_effort overrides the model's effort,
+	// channel forges the message source, and disable_title changes output.
+	// Deletion is case-insensitive: encoding/json binds request fields
+	// case-insensitively, so an "Assistant_Access" variant would otherwise
+	// reach the same struct field.
+	deleteEmbedPayloadKey(payload, "assistant_access")
+	deleteEmbedPayloadKey(payload, "local_browser_enabled")
+	deleteEmbedPayloadKey(payload, "reasoning_effort")
+	// The channel owns the source: the widget sends "embed", but a visitor must
+	// not be able to forge "im"/"api". Deleting alone lost the metadata, so the
+	// server writes the authoritative value after removing every spelling.
+	setEmbedPayloadKey(payload, "channel", "embed")
+	deleteEmbedPayloadKey(payload, "disable_title")
 	clientWebSearch := false
 	if v, ok := payload["web_search_enabled"].(bool); ok {
 		clientWebSearch = v
 	}
 	// Channel allow_web_search only exposes the visitor toggle; the client must opt in.
-	payload["web_search_enabled"] = ch.AllowWebSearch && clientWebSearch
+	setEmbedPayloadKey(payload, "web_search_enabled", ch.AllowWebSearch && clientWebSearch)
 	if !ch.AllowFileUpload {
-		delete(payload, "images")
-		delete(payload, "attachment_uploads")
-		delete(payload, "attachment_ids")
+		deleteEmbedPayloadKey(payload, "images")
+		deleteEmbedPayloadKey(payload, "attachment_uploads")
+		deleteEmbedPayloadKey(payload, "attachment_ids")
 	}
-	payload["mcp_service_ids"] = []string{}
+	setEmbedPayloadKey(payload, "mcp_service_ids", []string{})
 	if agentMode {
-		payload["agent_enabled"] = true
+		setEmbedPayloadKey(payload, "agent_enabled", true)
 	} else {
-		payload["agent_enabled"] = false
+		setEmbedPayloadKey(payload, "agent_enabled", false)
 	}
 	patched, err := json.Marshal(payload)
 	if err != nil {

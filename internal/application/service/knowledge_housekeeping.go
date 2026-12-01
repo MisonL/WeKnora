@@ -55,6 +55,10 @@ type HousekeepingService struct {
 	// task re-arms the wiki trigger for rows kept alive only by a durable
 	// Wiki op, which a lost trigger would otherwise strand. nil disables it.
 	task interfaces.TaskEnqueuer
+	// vectors retries the engine-side delete for a tombstoned document whose
+	// cleanup failed at that step. nil (Lite wiring, tests) keeps the refund
+	// retry at its previous behavior. See interfaces.TombstoneVectorCleaner.
+	vectors interfaces.TombstoneVectorCleaner
 
 	mu      sync.Mutex
 	started bool
@@ -98,12 +102,14 @@ const deletingSpanMessage = "knowledge row was deleted without closing its trace
 // cron schedule cannot prevent the rest of the service from coming up.
 func NewHousekeepingService(
 	db *gorm.DB, cfg *config.Config, inspector interfaces.TaskInspector, task interfaces.TaskEnqueuer,
+	vectors interfaces.TombstoneVectorCleaner,
 ) *HousekeepingService {
 	return &HousekeepingService{
 		db:        db,
 		cfg:       cfg,
 		inspector: inspector,
 		task:      task,
+		vectors:   vectors,
 		wikiKicks: make(map[string]time.Time),
 		// SkipIfStillRunning: a sweep over a large backlog can outlast the
 		// 5-minute tick, and overlapping sweeps only repeat the same scans.
@@ -193,8 +199,13 @@ func (h *HousekeepingService) runSweep(ctx context.Context) {
 	// without decrementing the counter) leave the row hanging just as
 	// visibly. Housekeeping promotes both states to 'failed' once the
 	// span heartbeat is older than the threshold.
+	// Include soft-deleted rows: a document deleted while its run was in
+	// flight keeps the tombstone (deleted_at written first) but can be left in
+	// a non-terminal parse status, and no other sweep owns that shape (Sweep C
+	// only covers "deleting"). Without this the row keeps outstanding subtasks
+	// and a finalizing status forever.
 	var candidates []types.Knowledge
-	if err := h.db.WithContext(ctx).
+	if err := h.db.WithContext(ctx).Unscoped().
 		Where("parse_status IN ? AND updated_at < ?",
 			[]string{types.ParseStatusPending, types.ParseStatusProcessing, types.ParseStatusFinalizing}, cutoff).
 		Find(&candidates).Error; err != nil {
@@ -356,6 +367,7 @@ func (h *HousekeepingService) runSweep(ctx context.Context) {
 
 	// Sweep E: soft-deleted documents past retention. Opt-in via
 	// WEKNORA_TOMBSTONE_RETENTION_DAYS; no-op otherwise and in dry-run mode.
+	h.retryUnsettledTombstoneRefunds(ctx)
 	h.purgeTombstones(ctx)
 }
 
@@ -528,7 +540,10 @@ func (h *HousekeepingService) recoverStalled(
 	for _, k := range stuck {
 		site := sites[k.ID]
 		msg := stallMessage(k, site, heartbeat, threshold)
-		res := h.db.WithContext(ctx).Model(&types.Knowledge{}).
+		// Unscoped: a soft-deleted row stuck in flight is one of the shapes
+		// this sweep exists to recover (the default scope would silently
+		// turn the write into a no-op).
+		res := h.db.WithContext(ctx).Unscoped().Model(&types.Knowledge{}).
 			Where("id = ? AND parse_status IN ?", k.ID,
 				[]string{types.ParseStatusPending, types.ParseStatusProcessing, types.ParseStatusFinalizing}).
 			Updates(map[string]interface{}{
@@ -1013,4 +1028,57 @@ func housekeepingEnabled() bool {
 		return false
 	}
 	return true
+}
+
+// retryUnsettledTombstoneRefunds re-runs the refund settlement for soft-deleted
+// rows whose ledger never cleared, typically because a replacement's retired-row
+// cleanup failed at the vector delete. The tombstone purge skips these rows, so
+// without a retry the bytes stay billed forever and the rows never reap. Rows
+// whose vectors still cannot be deleted stay unsettled and are retried on the
+// next sweep; the tombstone sweep still advances past them (it works per row, in
+// deleted_at order) until they are refunded.
+//
+// It shares the purge's gate: the tombstone sweep is opt-in via
+// WEKNORA_TOMBSTONE_RETENTION_DAYS, and dry-run must not change billing state
+// (it is documented as reporting what a purge would remove). Running the refund
+// outside that gate would move the tenant meter for operators who never opted in.
+func (h *HousekeepingService) retryUnsettledTombstoneRefunds(ctx context.Context) {
+	if tombstoneRetention() <= 0 || tombstoneDryRun() {
+		return
+	}
+	var pending []types.Knowledge
+	if err := h.db.WithContext(ctx).Unscoped().
+		Model(&types.Knowledge{}).
+		Where("deleted_at IS NOT NULL AND storage_size > 0").
+		// A row still in "deleting" is being worked on by its own delete task;
+		// settling it here would refund bytes that task is about to clean up
+		// (and could race its own settlement).
+		Where("parse_status <> ?", types.ParseStatusDeleting).
+		Order("deleted_at ASC").
+		Limit(tombstonePurgeBatch).
+		Select("id", "tenant_id", "knowledge_base_id", "embedding_model_id", "type").
+		Find(&pending).Error; err != nil {
+		logger.Warnf(ctx, "[Housekeeping] unsettled tombstone query failed: %v", err)
+		return
+	}
+	for _, row := range pending {
+		// The usual reason a tombstone is unsettled is that its cleanup failed
+		// at the vector delete: the bytes are still in the engine, so they must
+		// not be refunded until that delete succeeds. A failure leaves the row
+		// for the next sweep (and the purge skips it).
+		if h.vectors != nil && row.EmbeddingModelID != "" {
+			if err := h.vectors.DeleteTombstoneVectors(ctx, row.TenantID, &row); err != nil {
+				logger.Warnf(ctx, "[Housekeeping] tombstone vector retry failed for %s: %v", row.ID, err)
+				continue
+			}
+		}
+		err := h.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+			chunkRepo := apprepo.NewChunkRepository(tx)
+			_, txErr := chunkRepo.SettleBulkKnowledgeRefunds(ctx, row.TenantID, []string{row.ID})
+			return txErr
+		})
+		if err != nil {
+			logger.Warnf(ctx, "[Housekeeping] tombstone refund retry failed for %s: %v", row.ID, err)
+		}
+	}
 }

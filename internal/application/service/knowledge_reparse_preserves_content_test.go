@@ -217,6 +217,7 @@ func newReparseE2EHarness(t *testing.T) *reparseE2EHarness {
 		&types.StoredResource{},
 		&types.ResourceBinding{},
 		&types.ResourceAccessGrant{},
+		&types.KnowledgeTagRelation{},
 	))
 	require.NoError(t, db.Exec(spanTrackerTestDDL).Error)
 

@@ -23,7 +23,9 @@ func (r *indexRetryKnowledgeRepo) UpdateKnowledge(_ context.Context, k *types.Kn
 
 type indexRetryChunkRepo struct {
 	parentChildChunkService
-	deletes int
+	deletes     int
+	deleteByIDs int
+	deletedIDs  []string
 }
 
 func (s *indexRetryChunkRepo) DeleteChunksByKnowledgeID(context.Context, uint64, string) error {
@@ -31,10 +33,17 @@ func (s *indexRetryChunkRepo) DeleteChunksByKnowledgeID(context.Context, uint64,
 	return nil
 }
 
+func (s *indexRetryChunkRepo) DeleteChunks(_ context.Context, _ uint64, ids []string) error {
+	s.deleteByIDs++
+	s.deletedIDs = append(s.deletedIDs, ids...)
+	return nil
+}
+
 type failingIndexEngine struct {
 	parentChildRetrieveEngine
-	err          error
-	indexDeletes int
+	err               error
+	indexDeletes      int
+	chunkIndexDeletes int
 }
 
 func (e *failingIndexEngine) BatchIndex(
@@ -45,6 +54,11 @@ func (e *failingIndexEngine) BatchIndex(
 
 func (e *failingIndexEngine) DeleteByKnowledgeIDList(context.Context, []string, int, string) error {
 	e.indexDeletes++
+	return nil
+}
+
+func (e *failingIndexEngine) DeleteByChunkIDList(context.Context, []string, int, string) error {
+	e.chunkIndexDeletes++
 	return nil
 }
 
@@ -112,8 +126,13 @@ func TestProcessChunksRetriesBatchIndexFailureBeforeLastAttempt(t *testing.T) {
 		require.NotEqual(t, types.ParseStatusFailed, update.ParseStatus)
 	}
 	// Partial chunks and vectors are still removed; the retry rebuilds them.
-	require.Equal(t, 2, chunks.deletes)
-	require.Equal(t, 2, engine.indexDeletes)
+	// Only the rows this run inserted are deleted: the entry cleanup below the
+	// old content, the failure cleanup below this run's rows.
+	require.Equal(t, 1, chunks.deletes, "entry cleanup still drops the previous active content")
+	require.Equal(t, 1, chunks.deleteByIDs, "failure cleanup must delete by this run's chunk ids")
+	require.NotEmpty(t, chunks.deletedIDs)
+	require.Equal(t, 1, engine.indexDeletes)
+	require.Equal(t, 1, engine.chunkIndexDeletes)
 	require.Zero(t, chunks.purges, "a failed index must retain soft-deleted history for recovery")
 }
 
@@ -135,7 +154,9 @@ func TestProcessChunksFailsKnowledgeOnLastBatchIndexAttempt(t *testing.T) {
 	last := repo.updates[len(repo.updates)-1]
 	require.Equal(t, types.ParseStatusFailed, last.ParseStatus)
 	require.Equal(t, "embedding endpoint unavailable", last.ErrorMessage)
-	require.Equal(t, 2, chunks.deletes)
-	require.Equal(t, 2, engine.indexDeletes)
+	require.Equal(t, 1, chunks.deletes)
+	require.Equal(t, 1, chunks.deleteByIDs)
+	require.Equal(t, 1, engine.indexDeletes)
+	require.Equal(t, 1, engine.chunkIndexDeletes)
 	require.Zero(t, chunks.purges, "a terminal index failure must retain soft-deleted history for recovery")
 }

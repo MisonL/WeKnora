@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Tencent/WeKnora/cli/internal/cmdutil"
 	sdk "github.com/Tencent/WeKnora/client"
 )
 
@@ -21,6 +22,8 @@ type fakeService struct {
 	results []sdk.FAQImportProgress
 	// sequence records the order of submit/poll so serial execution is visible.
 	sequence []string
+	// submitErr, when set, makes the first submission fail with it.
+	submitErr error
 }
 
 func (f *fakeService) ListFAQEntries(_ context.Context, _ string, _, _ int, _ int64, _, _, _ string) (*sdk.FAQEntriesPage, error) {
@@ -28,6 +31,12 @@ func (f *fakeService) ListFAQEntries(_ context.Context, _ string, _, _ int, _ in
 }
 
 func (f *fakeService) UpsertFAQEntries(_ context.Context, _ string, payload *sdk.FAQBatchUpsertPayload) (string, error) {
+	if f.submitErr != nil {
+		f.sequence = append(f.sequence, "submit")
+		err := f.submitErr
+		f.submitErr = nil
+		return "", err
+	}
 	f.submitted = append(f.submitted, *payload)
 	f.sequence = append(f.sequence, "submit")
 	return "task-" + string(rune('a'+len(f.submitted)-1)), nil
@@ -395,5 +404,31 @@ func TestImportExitCodeFollowsTheStopReason(t *testing.T) {
 		if got := tc.run.exitCode(); got != tc.want {
 			t.Fatalf("%s: exitCode = %d, want %d %s", tc.name, got, tc.want, tc.why)
 		}
+	}
+}
+
+// A refused submission must surface its typed error (429 -> server.rate_limited
+// with Retry-After, 401 -> auth.*) instead of collapsing into exit 1 with the
+// detail buried in the run record.
+func TestImportSubmissionFailureKeepsTypedError(t *testing.T) {
+	dir := t.TempDir()
+	path := writePayloadFile(t, dir, makeEntries(3))
+	svc := &fakeService{submitErr: &sdk.APIError{StatusCode: 429, Code: sdk.ServerErrTooManyRequests, RetryAfter: 3}}
+
+	run, err := runImport(context.Background(), svc, path, importOptions{
+		KB: "kb", Mode: "append", Snapshot: false, FailureGate: 5, Timeout: time.Minute,
+	})
+	if err == nil {
+		t.Fatal("a refused submission must return an error")
+	}
+	if run == nil || run.Stopped != "submit_failed" {
+		t.Fatalf("run record must still name the stop: %#v", run)
+	}
+	wrapped := cmdutil.WrapHTTP(err, "submit batch")
+	if wrapped.Code != cmdutil.CodeServerRateLimited {
+		t.Fatalf("code = %s, want %s (err: %v)", wrapped.Code, cmdutil.CodeServerRateLimited, err)
+	}
+	if wrapped.RetryAfterSeconds != 3 {
+		t.Fatalf("retry after = %d, want 3", wrapped.RetryAfterSeconds)
 	}
 }

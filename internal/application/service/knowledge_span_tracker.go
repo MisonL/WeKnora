@@ -255,9 +255,28 @@ func (t *spanTracker) takeStart(spanID string) (time.Time, bool) {
 }
 
 func (t *spanTracker) OpenAttempt(ctx context.Context, knowledgeID, langfuseTraceID string) (*Span, int, error) {
-	attempt, err := t.repo.NextAttempt(ctx, knowledgeID)
+	now := time.Now()
+	rootID := newSpanID()
+	meta := types.JSONMap{}
+	if langfuseTraceID != "" {
+		// The frontend renders a "open in Langfuse" link from this.
+		meta["langfuse_trace_id"] = langfuseTraceID
+	}
+	row := &types.KnowledgeProcessingSpan{
+		KnowledgeID: knowledgeID,
+		SpanID:      rootID,
+		Name:        "knowledge_processing",
+		Kind:        types.SpanKindRoot,
+		Status:      types.SpanStatusRunning,
+		Metadata:    meta,
+		StartedAt:   &now,
+	}
+	// Allocation and the root INSERT share one transaction, so two concurrent
+	// reparses cannot receive the same attempt number.
+	attempt, err := t.repo.OpenAttempt(ctx, row)
 	if err != nil {
-		return nil, 0, err
+		logger.Warnf(ctx, "[SpanTracker] OpenAttempt failed kid=%s: %v", knowledgeID, err)
+		return nil, attempt, err
 	}
 	// A new attempt supersedes every earlier one: close whatever the previous
 	// attempt left open before opening the new root. A failure path that marks
@@ -275,27 +294,6 @@ func (t *spanTracker) OpenAttempt(ctx context.Context, knowledgeID, langfuseTrac
 				"[SpanTracker] cancelled %d superseded open span(s) for kid=%s before attempt %d",
 				n, knowledgeID, attempt)
 		}
-	}
-	now := time.Now()
-	rootID := newSpanID()
-	meta := types.JSONMap{}
-	if langfuseTraceID != "" {
-		// The frontend renders a "open in Langfuse" link from this.
-		meta["langfuse_trace_id"] = langfuseTraceID
-	}
-	row := &types.KnowledgeProcessingSpan{
-		KnowledgeID: knowledgeID,
-		Attempt:     attempt,
-		SpanID:      rootID,
-		Name:        "knowledge_processing",
-		Kind:        types.SpanKindRoot,
-		Status:      types.SpanStatusRunning,
-		Metadata:    meta,
-		StartedAt:   &now,
-	}
-	if err := t.repo.Upsert(ctx, row); err != nil {
-		logger.Warnf(ctx, "[SpanTracker] OpenAttempt failed kid=%s: %v", knowledgeID, err)
-		return nil, attempt, err
 	}
 	t.recordStart(rootID, now)
 	t.touchKnowledgeHeartbeat(ctx, knowledgeID, types.SpanKindRoot)

@@ -22,6 +22,12 @@ import (
 //     in memory rather than recursing through the DB.
 type KnowledgeSpanRepository interface {
 	Upsert(ctx context.Context, row *types.KnowledgeProcessingSpan) error
+	// OpenAttempt allocates the next attempt for a knowledge and inserts its
+	// root span in one transaction, serialised per knowledge. Allocating and
+	// inserting together is what makes the number unique: a bare MAX+1 lets two
+	// concurrent reparses receive the same attempt and the supersession fence
+	// can no longer tell their spans apart.
+	OpenAttempt(ctx context.Context, row *types.KnowledgeProcessingSpan) (int, error)
 	NextAttempt(ctx context.Context, knowledgeID string) (int, error)
 	LatestAttempt(ctx context.Context, knowledgeID string) (int, error)
 	ListByAttempt(ctx context.Context, knowledgeID string, attempt int) ([]types.KnowledgeProcessingSpan, error)
@@ -110,7 +116,13 @@ func (r *knowledgeSpanRepository) Upsert(ctx context.Context, row *types.Knowled
 	if row.Metadata != nil {
 		cols = append(cols, "metadata")
 	}
-	return r.db.WithContext(ctx).Clauses(clause.OnConflict{
+	return upsertSpanRow(r.db.WithContext(ctx), row, cols)
+}
+
+// upsertSpanRow is Upsert's write, factored out so OpenAttempt can run it
+// inside the allocation transaction.
+func upsertSpanRow(db *gorm.DB, row *types.KnowledgeProcessingSpan, cols []string) error {
+	return db.Clauses(clause.OnConflict{
 		Columns: []clause.Column{
 			{Name: "knowledge_id"},
 			{Name: "attempt"},
@@ -118,6 +130,46 @@ func (r *knowledgeSpanRepository) Upsert(ctx context.Context, row *types.Knowled
 		},
 		DoUpdates: clause.AssignmentColumns(cols),
 	}).Create(row).Error
+}
+
+// OpenAttempt allocates and inserts atomically. PostgreSQL takes a
+// transaction-scoped advisory lock keyed by the knowledge id; SQLite serialises
+// writers per transaction, so the same read-then-insert cannot interleave
+// there.
+func (r *knowledgeSpanRepository) OpenAttempt(
+	ctx context.Context, row *types.KnowledgeProcessingSpan,
+) (int, error) {
+	if row == nil || row.KnowledgeID == "" || row.SpanID == "" {
+		return 0, errors.New("knowledgeSpanRepository.OpenAttempt: knowledge_id and span_id required")
+	}
+	row.ErrorCode = common.CleanInvalidUTF8(row.ErrorCode)
+	row.ErrorMessage = common.CleanInvalidUTF8(row.ErrorMessage)
+	row.ErrorDetail = common.CleanInvalidUTF8(row.ErrorDetail)
+	var attempt int
+	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if tx.Dialector.Name() == "postgres" {
+			if err := tx.Exec("SELECT pg_advisory_xact_lock(hashtext(?))", row.KnowledgeID).Error; err != nil {
+				return err
+			}
+		}
+		var max int
+		if err := tx.Model(&types.KnowledgeProcessingSpan{}).
+			Where("knowledge_id = ?", row.KnowledgeID).
+			Select("COALESCE(MAX(attempt), 0)").
+			Row().Scan(&max); err != nil {
+			return err
+		}
+		attempt = max + 1
+		row.Attempt = attempt
+		return upsertSpanRow(tx, row, []string{
+			"status", "error_code", "error_message", "error_detail",
+			"started_at", "finished_at", "duration_ms", "updated_at",
+		})
+	})
+	if err != nil {
+		return 0, err
+	}
+	return attempt, nil
 }
 
 func (r *knowledgeSpanRepository) NextAttempt(ctx context.Context, knowledgeID string) (int, error) {

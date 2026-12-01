@@ -391,6 +391,7 @@ Agents parse the first colon to extract the typed code. The exit code class (see
 | `resource.not_found` | 4 | no | verify the resource ID and try again |
 | `resource.already_exists` | 1 | no | use a different name or fetch the existing resource |
 | `resource.locked` | 1 | maybe (transient lock) | (no canonical hint; check resource state) |
+| `resource.stored_unparsed` | 1 | no (reparse, don't retry) | the upload was stored but its parse job did not start; run `weknora doc reparse <knowledge_id>` instead of uploading again |
 | `server.error` | 7 | yes (with backoff for 5xx) | (no canonical hint) |
 | `server.timeout` | 7 | yes (with backoff) | request timed out; retry, or run `weknora doctor` to check connectivity |
 | `server.rate_limited` | 6 | yes (back off, then retry) | rate-limited; retry after a few seconds |

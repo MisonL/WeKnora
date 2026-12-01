@@ -16,17 +16,21 @@ import (
 
 type invitedRegistrationUserService struct {
 	interfaces.UserService
-	registeredMode types.TenantProvisioningMode
-	updatedTenant  uint64
-	updateCalls    []uint64
+	registeredMode           types.TenantProvisioningMode
+	registeredBootstrapToken string
+	updatedTenant            uint64
+	updateCalls              []uint64
 }
 
 func (s *invitedRegistrationUserService) GetUserByEmail(context.Context, string) (*types.User, error) {
 	return nil, nil
 }
 
-func (s *invitedRegistrationUserService) Register(_ context.Context, req *types.RegisterRequest) (*types.User, error) {
+func (s *invitedRegistrationUserService) Register(
+	_ context.Context, req *types.RegisterRequest,
+) (*types.User, error) {
 	s.registeredMode = req.TenantProvisioning
+	s.registeredBootstrapToken = req.BootstrapToken
 	return &types.User{ID: "new-user", Username: req.Username, Email: req.Email, IsActive: true}, nil
 }
 
@@ -103,6 +107,38 @@ func TestRegisterByInviteRestoresTenantlessAccountWhenInviteExpiresDuringRegistr
 
 func (s *invitedRegistrationTenantService) GetTenantByID(context.Context, uint64) (*types.Tenant, error) {
 	return &types.Tenant{ID: 42, Name: "Invited Workspace"}, nil
+}
+
+// The bootstrap token is the deployment's escape hatch for the first system
+// administrator. Invite-only deployments cannot use self-serve registration,
+// so the invite flow must carry the token through to the user service;
+// otherwise that deployment has no way to promote anyone.
+func TestRegisterByInviteCarriesBootstrapToken(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	users := &invitedRegistrationUserService{}
+	h := &AuthHandler{
+		userService:   users,
+		tenantService: &invitedRegistrationTenantService{},
+		invitationSvc: &invitedRegistrationInvitationService{},
+	}
+	r := gin.New()
+	r.Use(errorCapture())
+	r.POST("/auth/register-by-invite", h.RegisterByInvite)
+
+	body := []byte(`{"token":"invite-token","email":"alice@example.com","username":"alice",` +
+		`"password":"supersecret1","bootstrap_token":"deploy-secret"}`)
+	req := httptest.NewRequest(http.MethodPost, "/auth/register-by-invite", bytes.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+
+	if w.Code != http.StatusCreated {
+		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
+	}
+	if users.registeredBootstrapToken != "deploy-secret" {
+		t.Fatalf("bootstrap token=%q, want it forwarded to the user service",
+			users.registeredBootstrapToken)
+	}
 }
 
 func TestRegisterByInviteUsesInvitedTenantWithoutPersonalTenant(t *testing.T) {

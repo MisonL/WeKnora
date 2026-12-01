@@ -2236,7 +2236,7 @@
         },
         "/auth/register-by-invite": {
             "post": {
-                "description": "通过共享邀请链接 token 完成注册，仅 self_serve / invite_register 模式允许。\n注册者自填邮箱（与 token 不绑定）；注册成功后自动加入对应空间。",
+                "description": "通过共享邀请链接 token 完成注册，仅 self_serve / invite_register 模式允许。\n注册者自填邮箱（与 token 不绑定）；注册成功后自动加入对应空间。\n可选的 bootstrap_token 携带 WEKNORA_BOOTSTRAP_SYSTEM_ADMIN_TOKEN，使 invite_register 部署也能提升首个系统管理员。",
                 "consumes": [
                     "application/json"
                 ],
@@ -35214,6 +35214,10 @@
                 "username"
             ],
             "properties": {
+                "bootstrap_token": {
+                    "description": "BootstrapToken proves the registrant holds the deployment's bootstrap\nsecret (WEKNORA_BOOTSTRAP_SYSTEM_ADMIN_TOKEN). Nothing verifies that the\nregistrant owns the bootstrap email, so the matching address alone must\nnot grant platform administrator: whoever registered it first would win.\nEmpty when the deployment does not bootstrap an administrator this way.",
+                    "type": "string"
+                },
                 "email": {
                     "type": "string"
                 },
@@ -44338,6 +44342,10 @@
                 "username"
             ],
             "properties": {
+                "bootstrap_token": {
+                    "description": "BootstrapToken carries the deployment's WEKNORA_BOOTSTRAP_SYSTEM_ADMIN_TOKEN.\nInvite-only deployments cannot use self-serve registration, so this is\ntheir only route to promote the first system administrator.",
+                    "type": "string"
+                },
                 "email": {
                     "type": "string"
                 },

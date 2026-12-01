@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -25,7 +26,8 @@ CREATE TABLE IF NOT EXISTS chunks (
     content           TEXT,
     created_at        DATETIME DEFAULT CURRENT_TIMESTAMP,
     updated_at        DATETIME DEFAULT CURRENT_TIMESTAMP,
-    deleted_at        DATETIME
+    deleted_at        DATETIME,
+    vector_refunded_at DATETIME
 );
 CREATE TABLE IF NOT EXISTS chunk_revisions (
     id           VARCHAR(64) PRIMARY KEY,
@@ -43,6 +45,10 @@ CREATE TABLE IF NOT EXISTS embeddings (
     id           INTEGER PRIMARY KEY AUTOINCREMENT,
     knowledge_id VARCHAR(64),
     chunk_id     VARCHAR(64)
+);
+CREATE TABLE IF NOT EXISTS tenants (
+    id           INTEGER PRIMARY KEY,
+    storage_used BIGINT NOT NULL DEFAULT 0
 );
 `
 
@@ -138,6 +144,24 @@ func TestTombstonePurge_RemovesExpiredDocumentAndChildren(t *testing.T) {
 	assert.Equal(t, int64(0), ops, "parked wiki op must be dropped")
 }
 
+// A row whose ledger is still non-zero was never refunded: its index bytes are
+// still billed to the tenant. Physically deleting it would erase the only
+// record of that charge, so the sweep must leave it for an operator (or a
+// retried cleanup) to settle first.
+func TestTombstonePurge_KeepsRowsWithUnsettledLedger(t *testing.T) {
+	t.Setenv(tombstoneRetentionEnv, "1")
+	db := setupTombstoneDB(t)
+	h := newHousekeepingSvcForTest(db)
+	insertTombstone(t, db, "kid-charged", types.ParseStatusFailed, time.Now().Add(-48*time.Hour))
+	require.NoError(t, db.Exec(
+		`UPDATE knowledges SET storage_size = 10 WHERE id = ?`, "kid-charged").Error)
+
+	h.purgeTombstones(context.Background())
+
+	assert.Equal(t, int64(1), countKnowledge(t, db, "kid-charged"),
+		"a tombstone with an unsettled ledger must survive the purge")
+}
+
 func TestTombstonePurge_KeepsRowsWithinRetention(t *testing.T) {
 	t.Setenv(tombstoneRetentionEnv, "7")
 	db := setupTombstoneDB(t)
@@ -189,6 +213,138 @@ func TestTombstonePurge_DryRunDeletesNothing(t *testing.T) {
 
 	assert.Equal(t, int64(1), countKnowledge(t, db, "kid-1"))
 	assert.Equal(t, int64(2), countRows(t, db, "chunks", "kid-1"))
+}
+
+// Dry-run is documented as reporting what the purge would remove. The refund
+// retry shares the purge's opt-in gate, and it must also be a no-op under
+// dry-run: otherwise observing a sweep changes the tenant's meter and the row's
+// ledger.
+func TestTombstoneRefundRetry_DryRunDoesNotSettle(t *testing.T) {
+	t.Setenv(tombstoneRetentionEnv, "1")
+	t.Setenv(tombstoneDryRunEnv, "true")
+	db := setupTombstoneDB(t)
+	h := newHousekeepingSvcForTest(db)
+	insertTombstone(t, db, "kid-charged", types.ParseStatusFailed, time.Now().Add(-48*time.Hour))
+	require.NoError(t, db.Exec(
+		`UPDATE knowledges SET storage_size = 10 WHERE id = ?`, "kid-charged").Error)
+
+	h.retryUnsettledTombstoneRefunds(context.Background())
+
+	var ledger int64
+	require.NoError(t, db.Unscoped().Table("knowledges").Select("storage_size").
+		Where("id = ?", "kid-charged").Scan(&ledger).Error)
+	assert.Equal(t, int64(10), ledger, "dry-run must not settle the ledger")
+}
+
+// With retention enabled and dry-run off, the retry settles an unsettled
+// tombstone that the purge has to leave alone.
+func TestTombstoneRefundRetry_SettlesWithRetention(t *testing.T) {
+	t.Setenv(tombstoneRetentionEnv, "1")
+	db := setupTombstoneDB(t)
+	h := newHousekeepingSvcForTest(db)
+	insertTombstone(t, db, "kid-charged", types.ParseStatusFailed, time.Now().Add(-48*time.Hour))
+	require.NoError(t, db.Exec(
+		`UPDATE knowledges SET storage_size = 10 WHERE id = ?`, "kid-charged").Error)
+
+	h.retryUnsettledTombstoneRefunds(context.Background())
+
+	var ledger int64
+	require.NoError(t, db.Unscoped().Table("knowledges").Select("storage_size").
+		Where("id = ?", "kid-charged").Scan(&ledger).Error)
+	assert.Zero(t, ledger, "the unsettled ledger must be settled")
+}
+
+// A tombstone still in "deleting" belongs to its own delete task, which will
+// settle it when its cleanup succeeds. Refunding it here would race that task
+// and pay bytes it is about to remove.
+func TestTombstoneRefundRetry_SkipsDeletingRows(t *testing.T) {
+	t.Setenv(tombstoneRetentionEnv, "1")
+	db := setupTombstoneDB(t)
+	h := newHousekeepingSvcForTest(db)
+	insertTombstone(t, db, "kid-deleting", types.ParseStatusDeleting, time.Now().Add(-48*time.Hour))
+	require.NoError(t, db.Exec(
+		`UPDATE knowledges SET storage_size = 10 WHERE id = ?`, "kid-deleting").Error)
+
+	h.retryUnsettledTombstoneRefunds(context.Background())
+
+	var ledger int64
+	require.NoError(t, db.Unscoped().Table("knowledges").Select("storage_size").
+		Where("id = ?", "kid-deleting").Scan(&ledger).Error)
+	assert.Equal(t, int64(10), ledger, "a row being deleted must not be settled by the sweep")
+}
+
+// Without retention the tombstone sweep is disabled entirely; the refund retry
+// must not move billing state either.
+func TestTombstoneRefundRetry_NoRetentionDoesNotSettle(t *testing.T) {
+	t.Setenv(tombstoneRetentionEnv, "")
+	db := setupTombstoneDB(t)
+	h := newHousekeepingSvcForTest(db)
+	insertTombstone(t, db, "kid-charged", types.ParseStatusFailed, time.Now().Add(-48*time.Hour))
+	require.NoError(t, db.Exec(
+		`UPDATE knowledges SET storage_size = 10 WHERE id = ?`, "kid-charged").Error)
+
+	h.retryUnsettledTombstoneRefunds(context.Background())
+
+	var ledger int64
+	require.NoError(t, db.Unscoped().Table("knowledges").Select("storage_size").
+		Where("id = ?", "kid-charged").Scan(&ledger).Error)
+	assert.Equal(t, int64(10), ledger, "the opt-in gate also covers the refund retry")
+}
+
+// A tombstone whose cleanup failed at the vector delete still has its vectors
+// in the store; settling the ledger without retrying that delete would refund
+// bytes that still occupy the engine. The sweep retries the delete first and
+// only settles once it succeeds.
+func TestTombstoneRefundRetry_RetriesVectorsBeforeSettling(t *testing.T) {
+	t.Setenv(tombstoneRetentionEnv, "1")
+	db := setupTombstoneDB(t)
+	h := newHousekeepingSvcForTest(db)
+	cleaner := &fakeTombstoneVectorCleaner{}
+	h.vectors = cleaner
+	insertTombstone(t, db, "kid-charged", types.ParseStatusFailed, time.Now().Add(-48*time.Hour))
+	require.NoError(t, db.Exec(
+		`UPDATE knowledges SET storage_size = 10, embedding_model_id = 'embed-1' WHERE id = ?`,
+		"kid-charged").Error)
+
+	h.retryUnsettledTombstoneRefunds(context.Background())
+
+	assert.Equal(t, []string{"kid-charged"}, cleaner.calls)
+	var ledger int64
+	require.NoError(t, db.Unscoped().Table("knowledges").Select("storage_size").
+		Where("id = ?", "kid-charged").Scan(&ledger).Error)
+	assert.Zero(t, ledger, "the ledger settles only after the vectors are gone")
+}
+
+// A failed vector delete means the bytes are still there; the ledger must stay
+// billed so the next sweep retries instead of refunding live storage.
+func TestTombstoneRefundRetry_LeavesLedgerWhenVectorDeleteFails(t *testing.T) {
+	t.Setenv(tombstoneRetentionEnv, "1")
+	db := setupTombstoneDB(t)
+	h := newHousekeepingSvcForTest(db)
+	h.vectors = &fakeTombstoneVectorCleaner{err: errors.New("engine unavailable")}
+	insertTombstone(t, db, "kid-charged", types.ParseStatusFailed, time.Now().Add(-48*time.Hour))
+	require.NoError(t, db.Exec(
+		`UPDATE knowledges SET storage_size = 10, embedding_model_id = 'embed-1' WHERE id = ?`,
+		"kid-charged").Error)
+
+	h.retryUnsettledTombstoneRefunds(context.Background())
+
+	var ledger int64
+	require.NoError(t, db.Unscoped().Table("knowledges").Select("storage_size").
+		Where("id = ?", "kid-charged").Scan(&ledger).Error)
+	assert.Equal(t, int64(10), ledger, "a failed vector delete must not be refunded")
+}
+
+type fakeTombstoneVectorCleaner struct {
+	calls []string
+	err   error
+}
+
+func (f *fakeTombstoneVectorCleaner) DeleteTombstoneVectors(
+	_ context.Context, _ uint64, knowledge *types.Knowledge,
+) error {
+	f.calls = append(f.calls, knowledge.ID)
+	return f.err
 }
 
 func TestTombstoneRetention_FloorAndInvalidValues(t *testing.T) {

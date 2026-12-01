@@ -1398,6 +1398,9 @@ const onTagManageChanged = (payload?: { deletedTagId?: string }) => {
   void loadEntries()
 }
 
+// tagRequestSeq discards responses for superseded tag-search requests.
+let tagRequestSeq = 0
+
 const loadTags = async (reset = false) => {
   if (!props.kbId) {
     tagList.value = []
@@ -1406,6 +1409,12 @@ const loadTags = async (reset = false) => {
     tagPage.value = 1
     return
   }
+  // Stamp each request with its sequence and knowledge base: a response for an
+  // older keyword or another knowledge base must not overwrite the current list.
+  const requestSeq = ++tagRequestSeq
+  const requestKbId = props.kbId
+  const isCurrent = () =>
+    requestSeq === tagRequestSeq && props.kbId === requestKbId
 
   if (reset) {
     tagPage.value = 1
@@ -1426,6 +1435,7 @@ const loadTags = async (reset = false) => {
       page_size: TAG_PAGE_SIZE,
       keyword: tagSearchQuery.value || undefined,
     })
+    if (!isCurrent()) return
     const pageData = (res?.data || {}) as {
       data?: any[]
       total?: number
@@ -1447,10 +1457,14 @@ const loadTags = async (reset = false) => {
       tagPage.value = currentTagPage + 1
     }
   } catch (error: any) {
-    MessagePlugin.error(error?.message || t('common.operationFailed'))
+    if (isCurrent()) {
+      MessagePlugin.error(error?.message || t('common.operationFailed'))
+    }
   } finally {
-    tagLoading.value = false
-    tagLoadingMore.value = false
+    if (isCurrent()) {
+      tagLoading.value = false
+      tagLoadingMore.value = false
+    }
   }
 }
 
@@ -2344,97 +2358,156 @@ const normalizePayload = (payload: Partial<FAQEntryPayload>): FAQEntryPayload =>
   is_recommended: payload.is_recommended !== undefined ? payload.is_recommended : undefined,
 })
 
+// pollLifetime is bumped on unmount; a polling tick captured under an older
+// lifetime must not touch component state after teardown.
+let pollLifetime = 0
+
+// autoCloseTimer is the "close the progress bar 3s after success" timer; it
+// must be cleared on unmount and on a new run, or it fires against a torn-down
+// component.
+let autoCloseTimer: ReturnType<typeof setTimeout> | null = null
+
+// terminalImportRuns records which run (by task id) has already had its
+// terminal outcome applied, so a stale poll response cannot re-apply it.
+// Keying on the status string made every run after the first one in the same
+// knowledge base return early: the previous run's "success" was still in the
+// set, so the new run's success message, list refresh and last-completed id
+// were all skipped.
+const terminalImportRuns = new Set<string>()
+
+// pollGeneration is bumped by every stopPolling and by a knowledge-base
+// switch; a polling tick captures it and bails when it no longer matches.
+let pollGeneration = 0
+
 const stopPolling = () => {
+  // Invalidate an in-flight tick so a late response cannot act after the poll
+  // was stopped (or after the component switched to another knowledge base).
+  pollGeneration++
   if (importState.pollingInterval) {
     clearInterval(importState.pollingInterval)
     importState.pollingInterval = null
   }
 }
 
-const startPolling = (taskId: string) => {
-  stopPolling()
-  // 保存taskId到localStorage，以便刷新后恢复
-  saveTaskIdToStorage(taskId)
+const runImportPollTick = async (taskId: string, state: {
+  generation: number
+  lifetime: number
+  inFlight: { value: boolean }
+  lastProcessed: { value: number }
+}) => {
+  const isCurrent = () =>
+    state.generation === pollGeneration && state.lifetime === pollLifetime
+  if (state.inFlight.value) return
+  state.inFlight.value = true
+  try {
+    const res: any = await getFAQImportProgress(taskId)
+    if (!isCurrent()) return
+    const progressData = res?.data
+    if (!progressData) return
+    // 从Redis进度数据中提取状态
+    // status: "pending" -> "pending", "processing" -> "running", "completed" -> "success", "failed" -> "failed"
+    let status = progressData.status
+    if (status === 'processing') {
+      status = 'running'
+    } else if (status === 'completed') {
+      status = 'success'
+    }
 
-  // 记录上次已处理数量，用于判断是否需要刷新列表
-  let lastProcessed = 0
+    const progress = progressData.progress || 0
+    const total = progressData.total || 0
+    const processed = progressData.processed || 0
+    const error = progressData.error || ''
+    const message = progressData.message || ''
 
-  importState.pollingInterval = setInterval(async () => {
-    try {
-      const res: any = await getFAQImportProgress(taskId)
-      const progressData = res?.data
-      if (progressData) {
-        // 从Redis进度数据中提取状态
-        // status: "pending" -> "pending", "processing" -> "running", "completed" -> "success", "failed" -> "failed"
-        let status = progressData.status
-        if (status === 'processing') {
-          status = 'running'
-        } else if (status === 'completed') {
-          status = 'success'
-        }
+    importState.taskStatus = {
+      status: status,
+      progress: progress,
+      total: total,
+      processed: processed,
+      message: message,
+      error: error,
+    }
 
-        const progress = progressData.progress || 0
-        const total = progressData.total || 0
-        const processed = progressData.processed || 0
-        const error = progressData.error || ''
-        const message = progressData.message || ''
+    // 进度更新时刷新FAQ列表（每增加一些条目就刷新一次）
+    if (processed > state.lastProcessed.value) {
+      state.lastProcessed.value = processed
+      await loadEntries()
+      await loadTags(true)
+    }
 
-        importState.taskStatus = {
-          status: status,
-          progress: progress,
-          total: total,
-          processed: processed,
-          message: message,
-          error: error,
-        }
-
-        // 进度更新时刷新FAQ列表（每增加一些条目就刷新一次）
-        if (processed > lastProcessed) {
-          lastProcessed = processed
-          await loadEntries()
-          await loadTags(true)
-        }
-
-        // 任务完成或失败，停止轮询（但不自动关闭进度条，让用户手动关闭）
-        if (status === 'success' || status === 'failed') {
-          stopPolling()
-          if (status === 'success') {
-            // 保存已完成的 taskId 用于后续加载结果
-            if (importState.taskId) {
-              saveLastCompletedTaskId(importState.taskId)
-            }
-            MessagePlugin.success(progressData.message || t('knowledgeEditor.faqImport.importSuccess'))
-            // 清除筛选条件，确保用户能看到所有新导入的数据
-            selectedTagIds.value = []
-            tagFilterCleared.value = false
-            uiStore.clearSelectedTagIds()
-            entrySearchKeyword.value = ''
-            overallFAQTotal.value = 0  // Reset to trigger re-fetch
-            await loadEntries()
-            await loadTags(true)
-            await loadImportResult() // 加载最新的导入结果统计
-            // 任务完成后，3秒后自动关闭进度条
-            setTimeout(() => {
-              if (importState.taskStatus?.status === 'success') {
-                handleCloseProgress()
-              }
-            }, 3000)
-          } else {
-            MessagePlugin.error(error || t('common.operationFailed'))
-            // 失败时不自动关闭，让用户看到错误信息
+    // 任务完成或失败，停止轮询（但不自动关闭进度条，让用户手动关闭）。
+    // A terminal status is sticky: a late response cannot roll the UI back from
+    // success to running, and the task id is the one this poll was started for
+    // rather than the shared field, which may already belong to another base.
+    // The guard is per run: a second import in the same base is a new run and
+    // must still apply its own terminal outcome.
+    const alreadyTerminal = terminalImportRuns.has(taskId)
+    if (status === 'success' || status === 'failed') {
+      stopPolling()
+      if (alreadyTerminal) return
+      terminalImportRuns.add(taskId)
+      saveLastCompletedTaskId(taskId)
+      if (status === 'success') {
+        MessagePlugin.success(progressData.message || t('knowledgeEditor.faqImport.importSuccess'))
+        // 清除筛选条件，确保用户能看到所有新导入的数据
+        selectedTagIds.value = []
+        tagFilterCleared.value = false
+        uiStore.clearSelectedTagIds()
+        entrySearchKeyword.value = ''
+        overallFAQTotal.value = 0 // Reset to trigger re-fetch
+        await loadEntries()
+        await loadTags(true)
+        await loadImportResult() // 加载最新的导入结果统计
+        // 任务完成后，3秒后自动关闭进度条
+        if (autoCloseTimer) clearTimeout(autoCloseTimer)
+        autoCloseTimer = setTimeout(() => {
+          autoCloseTimer = null
+          if (importState.taskStatus?.status === 'success') {
+            handleCloseProgress()
           }
-        }
-      }
-    } catch (error: any) {
-      console.error('Failed to poll task status:', error)
-      // 如果任务不存在或已过期，清除存储
-      if (error?.response?.status === 404 || error?.message?.includes('not found')) {
-        clearTaskIdFromStorage()
-        stopPolling()
-        importState.taskId = null
-        importState.taskStatus = null
+        }, 3000)
+      } else {
+        MessagePlugin.error(error || t('common.operationFailed'))
+        // 失败时不自动关闭，让用户看到错误信息
       }
     }
+  } catch (error: any) {
+    if (!isCurrent()) return
+    console.error('Failed to poll task status:', error)
+    // request.ts rejects with a plain {status, message, ...} object, not an
+    // axios error, so the status lives on the error itself.
+    const status = error?.status ?? error?.response?.status
+    if (status === 404 || status === 400) {
+      clearTaskIdFromStorage()
+      stopPolling()
+      importState.taskId = null
+      importState.taskStatus = null
+    }
+  } finally {
+    state.inFlight.value = false
+  }
+}
+
+const startPolling = (taskId: string) => {
+  stopPolling()
+  // Pin the knowledge base this import belongs to. Switching knowledge bases
+  // mid-import used to leave the old poll running: it refreshed the new base's
+  // list and stored the old base's completion under the new base's key. The
+  // generation check alone already covers the switch, because the kbId watcher
+  // calls stopPolling. The lifetime below is a second guard for unmount.
+  const generation = pollGeneration
+  const lifetime = pollLifetime
+  // 保存taskId到localStorage，以便刷新后恢复
+  saveTaskIdToStorage(taskId)
+  const state = {
+    generation,
+    lifetime,
+    inFlight: { value: false },
+    // 记录上次已处理数量，用于判断是否需要刷新列表
+    lastProcessed: { value: 0 },
+  }
+  importState.pollingInterval = setInterval(() => {
+    void runImportPollTick(taskId, state)
   }, 3000) // 每3秒轮询一次
 }
 
@@ -2488,6 +2561,10 @@ const clearTaskIdFromStorage = () => {
 }
 
 // 恢复导入任务状态（用于刷新后恢复）
+// exportStateForTest exposes the polling bookkeeping so a test can drive one
+// tick deterministically (timers never fire in the compiled test harness).
+const exportStateForTest = () => ({ importState, pollGeneration, pollLifetime })
+
 const restoreImportTask = async () => {
   if (!props.kbId) return
 
@@ -2537,7 +2614,10 @@ const restoreImportTask = async () => {
   } catch (error: any) {
     console.error('Failed to restore import task:', error)
     // 如果任务不存在或已过期，清除存储
-    if (error?.response?.status === 404 || error?.message?.includes('not found')) {
+    // request.ts rejects with a plain {status, message, ...} object; keep the
+    // axios-shaped fallback for robustness.
+    const status = error?.status ?? error?.response?.status
+    if (status === 404 || status === 400 || error?.message?.includes('not found')) {
       clearTaskIdFromStorage()
     }
   }
@@ -2806,9 +2886,14 @@ const handleImport = async () => {
   }
 }
 
-// 组件卸载时清理轮询
+// 组件卸载时清理轮询；lifetime 自增让已发出的响应不再回写组件状态
 onUnmounted(() => {
   stopPolling()
+  pollLifetime++
+  if (autoCloseTimer) {
+    clearTimeout(autoCloseTimer)
+    autoCloseTimer = null
+  }
 })
 
 // 下载示例文件选项
@@ -2957,12 +3042,17 @@ watch(
     overallFAQTotal.value = 0
     tagSearchQuery.value = ''
 
+    // A switch to another FAQ base (not only to none) must stop the previous
+    // base's import poll: it belongs to a different task and storage key. The
+    // saved task id is kept, not deleted: the import is still running on the
+    // server, and switching back must be able to restore its progress.
+    stopPolling()
+    importState.taskId = null
+    importState.taskStatus = null
+    terminalImportRuns.clear()
+
     if (!newKbId) {
       kbInfo.value = null
-      // kbId变化时，清除之前的任务状态
-      stopPolling()
-      importState.taskId = null
-      importState.taskStatus = null
       clearTaskIdFromStorage()
       return
     }

@@ -348,6 +348,21 @@ func TestCopyKnowledgeBase_CarriesProfileConfigButNotGeneratedProfile(t *testing
 	assert.Nil(t, tgt.GeneratedProfile, "the clone derives its own description after its documents land")
 }
 
+// A duplicate is a new write; a source row with a configuration this version
+// rejects must not be replicated into a KB the create path would refuse.
+func TestDuplicateKnowledgeBase_RejectsInvalidChunking(t *testing.T) {
+	repo := newFakeKBRepo()
+	repo.rows["src"] = &types.KnowledgeBase{
+		ID: "src", Name: "src", TenantID: 1, EmbeddingModelID: "embed-1",
+		Type:           types.KnowledgeBaseTypeDocument,
+		ChunkingConfig: types.ChunkingConfig{TokenLimit: 1},
+	}
+	svc := newPR3KBService(repo, &fakeRegistry{}, &fakeOwnership{})
+
+	_, err := svc.DuplicateKnowledgeBase(ctxWithTenant(1), "src")
+	require.Error(t, err, "an invalid source config must not be copied")
+}
+
 func TestDuplicateKnowledgeBase_DropsGeneratedProfile(t *testing.T) {
 	repo := newFakeKBRepo()
 	repo.rows["src"] = &types.KnowledgeBase{

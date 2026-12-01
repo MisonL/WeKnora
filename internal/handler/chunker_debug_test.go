@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/Tencent/WeKnora/internal/infrastructure/chunker"
+	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/gin-gonic/gin"
 )
 
@@ -172,12 +173,44 @@ func TestPreviewChunking_LegacyStrategy_NoProfile(t *testing.T) {
 	}
 }
 
+// The preview runs the same chunker a write path would, so it must reject the
+// same configurations. A token_limit of 1 previewed a pathological split and
+// an unknown strategy previewed successfully, then the write was rejected.
+func TestPreviewChunking_RejectsInvalidChunkingConfig(t *testing.T) {
+	cases := []struct {
+		name   string
+		config PreviewChunkingPayload
+	}{
+		{name: "token limit 1", config: PreviewChunkingPayload{TokenLimit: 1}},
+		{name: "unknown strategy", config: PreviewChunkingPayload{Strategy: "wat"}},
+		{name: "overlong separator", config: PreviewChunkingPayload{
+			Separators: []string{strings.Repeat("x", types.SeparatorMaxRunes+1)},
+		}},
+		{name: "parent smaller than child", config: PreviewChunkingPayload{
+			EnableParentChild: true, ParentChunkSize: 100, ChildChunkSize: 200,
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			w, parsed := postPreview(t, PreviewChunkingRequest{Text: "hello", ChunkingConfig: tc.config})
+			if w.Code != http.StatusBadRequest {
+				t.Fatalf("status %d body=%s, want 400", w.Code, w.Body.String())
+			}
+			if errStr, _ := parsed["error"].(string); !strings.Contains(errStr, "invalid chunking_config") {
+				t.Errorf("error should name invalid chunking_config, got %q", errStr)
+			}
+		})
+	}
+}
+
 func TestPreviewChunking_ChunkTruncation(t *testing.T) {
-	// Build text that produces > previewMaxChunks chunks.
+	// Build text that produces > previewMaxChunks chunks. ChunkSize must stay
+	// at or above the write path's floor (100): the preview validates with the
+	// same rules, so a smaller value is now rejected instead of truncated.
 	body := PreviewChunkingRequest{
-		Text: strings.Repeat("x.\n\n", previewMaxChunks+50),
+		Text: strings.Repeat(strings.Repeat("x", 99)+".\n\n", previewMaxChunks+50),
 		ChunkingConfig: PreviewChunkingPayload{
-			ChunkSize:    3,
+			ChunkSize:    100,
 			ChunkOverlap: 0,
 			Separators:   []string{"\n\n"},
 			Strategy:     "legacy",

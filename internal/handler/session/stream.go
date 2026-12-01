@@ -234,6 +234,11 @@ func (h *Handler) ContinueStream(c *gin.Context) {
 	}
 }
 
+// stopSessionMaxBodyBytes bounds the stop-generation body. The only field is a
+// short message id; the embed route is anonymous, so an uncapped JSON body
+// would let a visitor make the process buffer as much as the proxy forwards.
+const stopSessionMaxBodyBytes int64 = 64 << 10
+
 // StopSession godoc
 // @Summary      停止生成
 // @Description  停止当前正在进行的生成任务
@@ -256,9 +261,16 @@ func (h *Handler) StopSession(c *gin.Context) {
 		return
 	}
 
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, stopSessionMaxBodyBytes)
+
 	// Parse request body to get message_id
 	var req StopSessionRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
+		var tooLarge *http.MaxBytesError
+		if stderrors.As(err, &tooLarge) {
+			c.JSON(http.StatusRequestEntityTooLarge, gin.H{"error": "request body is too large"})
+			return
+		}
 		logger.ErrorWithFields(ctx, err, map[string]interface{}{
 			"session_id": sessionID,
 		})

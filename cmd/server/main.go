@@ -28,6 +28,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -42,6 +43,18 @@ import (
 	"github.com/Tencent/WeKnora/internal/types/interfaces"
 	"github.com/Tencent/WeKnora/internal/utils"
 )
+
+// envBool reports whether a boolean env var is switched on: 1/true/yes/on
+// (any case), matching the other security switches in this service. Anything
+// else, including unset, is off.
+func envBool(name string) bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv(name))) {
+	case "1", "true", "yes", "on":
+		return true
+	default:
+		return false
+	}
+}
 
 func main() {
 	// Build-identity queries are answered before anything else runs: without
@@ -61,10 +74,22 @@ func main() {
 	// re-apply file-based LOG_LEVEL / LOG_PATH (mirrors cmd/desktop).
 	logger.ConfigureFromEnv()
 	// Fail closed on a malformed encryption key before anything can write
-	// secrets. An unset key is allowed (local development / desktop build);
-	// a key that is set but not decodable is a configuration error.
-	if _, err := utils.LoadAndValidateAESKey(); err != nil {
-		logger.Fatalf(context.Background(), "invalid SYSTEM_AES_KEY: %v", err)
+	// secrets. An unset key is still allowed for local development and the
+	// desktop build, but it means every credential is persisted in plaintext, so
+	// say so loudly; WEKNORA_REQUIRE_AES_KEY=true turns the warning into a
+	// startup failure for deployments that must not run unencrypted.
+	aesKey, aesErr := utils.LoadAndValidateAESKey()
+	if aesErr != nil {
+		logger.Fatalf(context.Background(), "invalid SYSTEM_AES_KEY: %v", aesErr)
+	}
+	if aesKey == nil {
+		logger.Warnf(context.Background(),
+			"SYSTEM_AES_KEY is not set: model, IM, storage, MCP and OAuth credentials will be stored in PLAINTEXT. "+
+				"Set it to 32 raw bytes, 64 hex characters, or base64 of 32 bytes.")
+		if envBool("WEKNORA_REQUIRE_AES_KEY") {
+			logger.Fatalf(context.Background(),
+				"SYSTEM_AES_KEY is required (WEKNORA_REQUIRE_AES_KEY is on) but was not set")
+		}
 	}
 	// Set Gin mode
 	if os.Getenv("GIN_MODE") == "release" {

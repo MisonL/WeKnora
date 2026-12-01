@@ -688,6 +688,44 @@ func (r *knowledgeRepository) UpdateKnowledgeColumns(
 	return r.db.WithContext(ctx).Model(&types.Knowledge{}).Where("id = ?", id).Updates(values).Error
 }
 
+// MarkKnowledgeParseBudgetRefused records a parse that never started because
+// the host was at its parse-work budget. The update is conditional on the row
+// still being owned by the refused run: delete/cancel/replace/newer-attempt
+// writers must win, so this never resurrects a terminal row or writes back any
+// column other than the three below.
+func (r *knowledgeRepository) MarkKnowledgeParseBudgetRefused(
+	ctx context.Context,
+	tenantID uint64,
+	knowledgeBaseID, knowledgeID string,
+	expectedUpdatedAt time.Time,
+	attempt int,
+	message string,
+) (bool, error) {
+	query := r.db.WithContext(ctx).Model(&types.Knowledge{}).
+		Where("tenant_id = ? AND knowledge_base_id = ? AND id = ?",
+			tenantID, knowledgeBaseID, knowledgeID).
+		Where("parse_status IN ?", []string{
+			types.ParseStatusPending,
+			types.ParseStatusProcessing,
+			types.ParseStatusFinalizing,
+		}).
+		Where("updated_at = ?", expectedUpdatedAt)
+	if attempt > 0 {
+		query = query.Where(
+			"NOT EXISTS (SELECT 1 FROM knowledge_processing_spans WHERE knowledge_id = ? AND attempt > ?)",
+			knowledgeID, attempt)
+	}
+	res := query.Updates(map[string]interface{}{
+		"parse_status":  types.ParseStatusFailed,
+		"error_message": common.CleanInvalidUTF8(message),
+		"updated_at":    time.Now().UTC().Truncate(time.Microsecond),
+	})
+	if res.Error != nil {
+		return false, res.Error
+	}
+	return res.RowsAffected == 1, nil
+}
+
 // UpdateActiveDeletingKnowledgeColumns only touches rows that are still visible
 // to normal queries and have not moved out of the transient deleting state.
 func (r *knowledgeRepository) UpdateActiveDeletingKnowledgeColumns(

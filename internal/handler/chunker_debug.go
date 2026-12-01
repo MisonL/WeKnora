@@ -15,6 +15,7 @@ import (
 	"github.com/Tencent/WeKnora/internal/infrastructure/chunker"
 	"github.com/Tencent/WeKnora/internal/infrastructure/docparser"
 	"github.com/Tencent/WeKnora/internal/logger"
+	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/gin-gonic/gin"
 )
 
@@ -149,6 +150,29 @@ func PreviewChunking(c *gin.Context) {
 	}
 	text := chunker.NormalizeLineEndings(req.Text)
 	text = docparser.NormalizeHTMLTables(text)
+
+	// Preview must accept exactly what a knowledge-base write accepts: an
+	// invalid strategy, token_limit=1 or an overlong separator would otherwise
+	// preview successfully and then be rejected at save time (or, before the
+	// validation existed, produce a pathological split).
+	previewConfig := types.ChunkingConfig{
+		ChunkSize:         req.ChunkingConfig.ChunkSize,
+		ChunkOverlap:      req.ChunkingConfig.ChunkOverlap,
+		Separators:        req.ChunkingConfig.Separators,
+		EnableParentChild: req.ChunkingConfig.EnableParentChild,
+		ParentChunkSize:   req.ChunkingConfig.ParentChunkSize,
+		ChildChunkSize:    req.ChunkingConfig.ChildChunkSize,
+		Strategy:          req.ChunkingConfig.Strategy,
+		TokenLimit:        req.ChunkingConfig.TokenLimit,
+		Languages:         req.ChunkingConfig.Languages,
+	}
+	if err := previewConfig.Validate(); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{
+			"success": false,
+			"error":   "invalid chunking_config: " + err.Error(),
+		})
+		return
+	}
 
 	cfg := chunker.NormalizeSplitterConfig(chunker.SplitterConfig{
 		ChunkSize:    req.ChunkingConfig.ChunkSize,

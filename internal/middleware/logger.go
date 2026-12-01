@@ -78,6 +78,11 @@ var sensitiveJSONFieldNames = []string{
 	"paddleocr_vl_cloud_token", "invite_url", "registration_url",
 	// The bootstrap administrator secret sent with POST /auth/register.
 	"bootstrap_token",
+	// Response-side credentials: a one-time generated password, an embed
+	// session token/signature, and a channel publish token. Their normalized
+	// keys do not contain the exact strings "password"/"token", so they need
+	// listing. "sig" covers presigned download URLs' signature query/JSON key.
+	"generated_password", "session_token", "publish_token", "sig",
 }
 
 // sensitiveJSONWholeValueKeys replace the entire subtree, not just a scalar:
@@ -187,6 +192,11 @@ func sanitizeBody(body string) string {
 // extraSensitiveKeysForPath).
 func sanitizeBodyForPath(body, path string) string {
 	redacted := dataURIRegex.ReplaceAllStringFunc(body, redactDataURI)
+	// Presigned download URLs carry their signature inside a URL value
+	// (?sig=, ?Signature=, X-Amz-Signature=, ...); a key-name rule never sees
+	// it, and the URL alone authorizes a download. Mask it before the
+	// structured pass so the pass keeps working on valid JSON.
+	redacted = presignedURLRegex.ReplaceAllStringFunc(redacted, redactPresignedURL)
 	extra := extraSensitiveKeysForPath(path)
 	if out, ok := sanitizeJSONBody(redacted, extra); ok {
 		return out
@@ -194,6 +204,51 @@ func sanitizeBodyForPath(body, path string) string {
 	out := sensitiveFieldRegex.ReplaceAllString(redacted, `$1:"***"`)
 	out = redactTruncatedCredentialContainers(out)
 	return redactExtraJSONFields(out, extra)
+}
+
+// presignedURLRegex matches http(s) URLs that carry no quotes or whitespace,
+// i.e. every URL embedded in a JSON string or a "key: url" field.
+var presignedURLRegex = regexp.MustCompile(`(?i)https?://[^\s"'<>\\]+`)
+
+// presignedQueryFields are query parameters that sign a download URL. They are
+// bearer credentials: anyone reading the log can use them until expiry.
+var presignedQueryFields = map[string]struct{}{
+	"sig":                  {},
+	"signature":            {},
+	"ossaccesskeyid":       {},
+	"security-token":       {},
+	"x-amz-signature":      {},
+	"x-amz-credential":     {},
+	"x-amz-security-token": {},
+	"x-cos-security-token": {},
+	"x-tos-signature":      {},
+	"x-tos-credential":     {},
+	"x-tos-security-token": {},
+}
+
+// redactPresignedURL masks the signature parameters of one URL, leaving the
+// path (and other parameters) readable so the log still identifies the object.
+func redactPresignedURL(rawURL string) string {
+	parsed, err := url.Parse(rawURL)
+	if err != nil || parsed.RawQuery == "" {
+		return rawURL
+	}
+	values, err := url.ParseQuery(parsed.RawQuery)
+	if err != nil {
+		return rawURL
+	}
+	changed := false
+	for key := range values {
+		if _, ok := presignedQueryFields[strings.ToLower(key)]; ok {
+			values[key] = []string{"***"}
+			changed = true
+		}
+	}
+	if !changed {
+		return rawURL
+	}
+	parsed.RawQuery = values.Encode()
+	return parsed.String()
 }
 
 // redactTruncatedCredentialContainers masks a credentials/headers object in a

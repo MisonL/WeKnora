@@ -103,6 +103,9 @@ func embedChatRequest(t *testing.T, body io.Reader, ch *types.EmbedChannel) (*gi
 // limit instead of being buffered whole.
 func TestReadEmbedChatPayloadRefusesOversizedBody(t *testing.T) {
 	ch := embedChatTestChannel()
+	// Uploads enabled selects the large cap this test exercises; the small
+	// cap for upload-disabled channels has its own test.
+	ch.AllowFileUpload = true
 	body := `{"query":"` + strings.Repeat("x", embedChatJSONMaxBytes+1024) + `"}`
 	counter := &countingReader{r: strings.NewReader(body)}
 	c, w := embedChatRequest(t, counter, ch)
@@ -189,5 +192,29 @@ func TestPatchEmbedChatPayloadKeepsReadErrorReachable(t *testing.T) {
 	var tooLarge *http.MaxBytesError
 	if !errors.As(err, &tooLarge) {
 		t.Fatalf("errors.As did not reach http.MaxBytesError through %v", err)
+	}
+}
+
+// When the channel disables uploads the widget sends only text and flags, but
+// the old path still read the full 135 MiB attachment-sized envelope before
+// deleting the attachment fields. The cap must follow the channel capability.
+func TestReadEmbedChatPayloadCapsWhenUploadsDisabled(t *testing.T) {
+	ch := embedChatTestChannel()
+	ch.AllowFileUpload = false
+	body := `{"query":"hello","images":[{"data":"` +
+		strings.Repeat("x", int(embedSmallJSONMaxBytes)) + `"}]}`
+	counter := &countingReader{r: strings.NewReader(body)}
+	c, w := embedChatRequest(t, counter, ch)
+
+	h := newEmbedChatTestHandler(ch)
+	if _, ok := h.readEmbedChatPayload(c, ch, false); ok {
+		t.Fatal("expected the attachment-sized body to be refused on a no-upload channel")
+	}
+	if w.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("status = %d, want 413 (body: %s)", w.Code, w.Body.String())
+	}
+	if counter.n > embedSmallJSONMaxBytes+4096 {
+		t.Fatalf("read %d bytes, want at most the small cap plus one read (%d)",
+			counter.n, embedSmallJSONMaxBytes+4096)
 	}
 }

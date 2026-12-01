@@ -83,7 +83,7 @@ func TestHousekeepingRearmsFinalizeForCompletedDocuments(t *testing.T) {
 	}
 
 	queue := &wikiGuardTaskQueue{}
-	h := NewHousekeepingService(db, nil, nil, queue)
+	h := NewHousekeepingService(db, nil, nil, queue, nil)
 	h.runSweep(context.Background())
 	require.Len(t, queue.tasks, 1, "durable finalize work must wake even when there are no stuck documents")
 	require.Equal(t, types.TypeWikiFinalize, queue.tasks[0].Type())

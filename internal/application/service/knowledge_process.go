@@ -396,12 +396,47 @@ func buildParentChildConfigs(cc types.ChunkingConfig, base chunker.SplitterConfi
 
 // deleteUnindexedChunks drops the chunks processChunks wrote for a knowledge
 // that failed before BatchIndex ran. Nothing reached the vector store yet, so
-// only the chunk rows need removing; left alone they would stay active under a
-// failed knowledge, the same leftovers the BatchIndex failure path cleans up.
-func (s *knowledgeService) deleteUnindexedChunks(ctx context.Context, knowledge *types.Knowledge) {
-	if err := s.chunkRepo.DeleteChunksByKnowledgeID(ctx, knowledge.TenantID, knowledge.ID); err != nil {
+// only the chunk rows need removing. It deletes exactly the rows this run
+// inserted: a stale run must not remove chunks a newer attempt has written.
+func (s *knowledgeService) deleteUnindexedChunks(ctx context.Context, knowledge *types.Knowledge, chunks []*types.Chunk) {
+	if err := s.chunkRepo.DeleteChunks(ctx, knowledge.TenantID, chunkIDs(chunks)); err != nil {
 		logger.Errorf(ctx, "Delete chunks failed: %v", err)
 	}
+}
+
+// chunkIDDeleter is the subset of a retrieve engine a cleanup needs.
+type chunkIDDeleter interface {
+	DeleteByChunkIDList(ctx context.Context, ids []string, dimension int, knowledgeType string) error
+}
+
+// indexDeleteBatchSize keeps one synchronous vector delete under the engines'
+// batch caps. OpenSearch rejects more than 1000 ids outright, and the failure
+// path used to send every chunk of the run at once, so a large document's
+// cleanup silently left its vectors behind.
+const indexDeleteBatchSize = 1000
+
+// deleteIndexedChunks removes vectors by chunk id in engine-sized batches.
+func deleteIndexedChunks(
+	ctx context.Context, engine chunkIDDeleter, ids []string, dimension int, knowledgeType string,
+) error {
+	for batch := range slices.Chunk(ids, indexDeleteBatchSize) {
+		if err := engine.DeleteByChunkIDList(ctx, batch, dimension, knowledgeType); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// chunkIDs returns the ids of the non-empty chunks, for per-run cleanup. The
+// chunk repository's knowledge-wide delete cannot distinguish runs.
+func chunkIDs(chunks []*types.Chunk) []string {
+	ids := make([]string, 0, len(chunks))
+	for _, chunk := range chunks {
+		if chunk != nil && chunk.ID != "" {
+			ids = append(ids, chunk.ID)
+		}
+	}
+	return ids
 }
 
 // supersededChunkPurger is intentionally narrower than ChunkRepository: only
@@ -409,6 +444,23 @@ func (s *knowledgeService) deleteUnindexedChunks(ctx context.Context, knowledge 
 // physically reclaim soft-deleted chunk history.
 type supersededChunkPurger interface {
 	PurgeSupersededChunksByKnowledgeID(context.Context, uint64, string) (int64, error)
+}
+
+// attemptFencedChunkCleaner is implemented by persistent chunk repositories
+// that can delete a knowledge's chunks only while `attempt` is still the
+// newest run (same per-knowledge lock OpenAttempt takes), and can list the
+// chunk ids a cleanup must drop from the engine.
+type attemptFencedChunkCleaner interface {
+	ListChunkIDsByKnowledgeID(ctx context.Context, tenantID uint64, knowledgeID string) ([]string, error)
+	DeleteChunksByKnowledgeIDIfAttemptCurrent(
+		ctx context.Context, tenantID uint64, knowledgeID string, attempt int,
+	) (bool, error)
+}
+
+// knowledgeVectorStore is the engine surface a parse cleanup drives.
+type knowledgeVectorStore interface {
+	chunkIDDeleter
+	DeleteByKnowledgeIDList(ctx context.Context, knowledgeIDs []string, dimension int, knowledgeType string) error
 }
 
 // hasPreviousIndexedContent reports whether knowledge still owns live indexed
@@ -630,16 +682,56 @@ func (s *knowledgeService) processChunks(ctx context.Context,
 	}
 
 	// 幂等性处理：清理旧的chunks和索引数据，避免重复数据
+	// Re-check right before the cleanup: model and engine resolution above
+	// takes time, and a newer attempt started in that window would lose the
+	// chunks it just wrote.
+	if s.currentAttemptSuperseded(ctx, knowledge.ID) {
+		logger.Infof(ctx, "Parse attempt superseded, skipping chunk cleanup: %s", knowledge.ID)
+		return nil
+	}
 	logger.Infof(ctx, "Cleaning up existing chunks and index data for knowledge: %s", knowledge.ID)
 
-	// 删除旧的chunks
-	if err := s.chunkRepo.DeleteChunksByKnowledgeID(ctx, knowledge.TenantID, knowledge.ID); err != nil {
-		logger.Warnf(ctx, "Failed to delete existing chunks (may not exist): %v", err)
+	// The delete itself is fenced where the repository supports it: one
+	// transaction proves no newer attempt has opened and removes the old
+	// chunks, and the engine vectors are deleted by the ids snapshotted
+	// first, so a run that loses this race cannot wipe the winner's data.
+	attempt := attemptFromCtx(ctx)
+	var staleChunkIDs []string
+	vectorIDsKnown := false
+	if cleaner, ok := s.chunkRepo.(attemptFencedChunkCleaner); ok && attempt > 0 {
+		ids, listErr := cleaner.ListChunkIDsByKnowledgeID(ctx, knowledge.TenantID, knowledge.ID)
+		if listErr != nil {
+			logger.Warnf(ctx, "Failed to list existing chunk ids for knowledge %s: %v", knowledge.ID, listErr)
+		} else {
+			staleChunkIDs = ids
+			vectorIDsKnown = true
+		}
+		deleted, delErr := cleaner.DeleteChunksByKnowledgeIDIfAttemptCurrent(
+			ctx, knowledge.TenantID, knowledge.ID, attempt)
+		if delErr != nil {
+			// Writing new chunks over the undeleted old ones would duplicate
+			// them; fail the task so asynq retries the idempotent parse.
+			return fmt.Errorf("delete existing chunks: %w", delErr)
+		}
+		if !deleted {
+			logger.Infof(ctx, "Parse attempt superseded, skipping chunk cleanup: %s", knowledge.ID)
+			return nil
+		}
+		logger.Infof(ctx, "Deleted existing chunks for knowledge: %s", knowledge.ID)
+	} else if err := s.chunkRepo.DeleteChunksByKnowledgeID(ctx, knowledge.TenantID, knowledge.ID); err != nil {
 		// 不返回错误，继续处理（可能没有旧数据）
+		logger.Warnf(ctx, "Failed to delete existing chunks (may not exist): %v", err)
 	}
 	if len(obsoleteImageURLs) > 0 {
 		deleteExtractedImages(ctx, s.resolveFileService(ctx, kb),
 			knowledgeResourceOwners(s.resourceCatalog, knowledge.ID), knowledge.TenantID, obsoleteImageURLs)
+	}
+
+	deleteVectors := func(engine knowledgeVectorStore, dimension int) error {
+		if vectorIDsKnown {
+			return deleteIndexedChunks(ctx, engine, staleChunkIDs, dimension, knowledge.Type)
+		}
+		return engine.DeleteByKnowledgeIDList(ctx, []string{knowledge.ID}, dimension, knowledge.Type)
 	}
 
 	// 若重解析前使用了不同的 Embedding 模型（或知识库后来关闭了向量索引），一并清理旧维度索引
@@ -649,7 +741,7 @@ func (s *knowledgeService) processChunks(ctx context.Context,
 		if prevModel, modelErr := s.modelService.GetEmbeddingModel(ctx, previousEmbeddingModelID); modelErr != nil {
 			logger.Warnf(ctx, "Failed to resolve previous embedding model %s during index swap: %v", previousEmbeddingModelID, modelErr)
 		} else if prevModel != nil && (embeddingModel == nil || prevModel.GetDimensions() != embeddingModel.GetDimensions()) {
-			if delErr := retrieveEngine.DeleteByKnowledgeIDList(ctx, []string{knowledge.ID}, prevModel.GetDimensions(), knowledge.Type); delErr != nil {
+			if delErr := deleteVectors(retrieveEngine, prevModel.GetDimensions()); delErr != nil {
 				logger.Warnf(ctx, "Failed to delete previous embedding model index data for %s: %v", knowledge.ID, delErr)
 			}
 		}
@@ -657,7 +749,7 @@ func (s *knowledgeService) processChunks(ctx context.Context,
 
 	// 删除旧的索引数据 — only when vector/keyword indexing is enabled
 	if embeddingModel != nil {
-		if err := retrieveEngine.DeleteByKnowledgeIDList(ctx, []string{knowledge.ID}, embeddingModel.GetDimensions(), knowledge.Type); err != nil {
+		if err := deleteVectors(retrieveEngine, embeddingModel.GetDimensions()); err != nil {
 			logger.Warnf(ctx, "Failed to delete existing index data (may not exist): %v", err)
 			// 不返回错误，继续处理（可能没有旧数据）
 		} else {
@@ -916,7 +1008,7 @@ func (s *knowledgeService) processChunks(ctx context.Context,
 				// reports a stall instead of the lookup failure that happened.
 				s.failStage(ctx, knowledge.ID, types.StageEmbedding,
 					werrors.ErrCodeUnknown, "reload tenant storage failed", err)
-				s.deleteUnindexedChunks(ctx, knowledge)
+				s.deleteUnindexedChunks(ctx, knowledge, insertChunks)
 				return nil
 			}
 			// Discount the storage this document's own previous index already occupies.
@@ -928,7 +1020,7 @@ func (s *knowledgeService) processChunks(ctx context.Context,
 				// is not retryable until the tenant frees space.
 				s.failStage(ctx, knowledge.ID, types.StageEmbedding,
 					werrors.ErrCodeStorageQuotaExceeded, "storage quota exceeded", nil)
-				s.deleteUnindexedChunks(ctx, knowledge)
+				s.deleteUnindexedChunks(ctx, knowledge, insertChunks)
 				return nil
 			}
 		}
@@ -943,7 +1035,7 @@ func (s *knowledgeService) processChunks(ctx context.Context,
 		if aborted, status := s.isKnowledgeAborted(ctx, knowledge.TenantID, knowledge.ID); aborted {
 			logger.Infof(ctx, "Knowledge aborted (%s) before indexing: %s", status, knowledge.ID)
 			if status == types.ParseStatusDeleting {
-				if err := s.chunkRepo.DeleteChunksByKnowledgeID(ctx, knowledge.TenantID, knowledge.ID); err != nil {
+				if err := s.chunkRepo.DeleteChunks(ctx, knowledge.TenantID, chunkIDs(insertChunks)); err != nil {
 					logger.Warnf(ctx, "Failed to cleanup chunks after deletion detected: %v", err)
 				}
 			}
@@ -969,14 +1061,15 @@ func (s *knowledgeService) processChunks(ctx context.Context,
 				s.failKnowledgeAfterSwapCleanup(ctx, tenantInfo, kb, knowledge, hadPreviousContent, previousStorageSize, err.Error())
 			}
 
-			// delete failed chunks
-			if err := s.chunkRepo.DeleteChunksByKnowledgeID(ctx, knowledge.TenantID, knowledge.ID); err != nil {
+			// Delete only the rows and vectors this run wrote. A stale run's
+			// failure cleanup must not wipe a newer attempt's live index; the
+			// knowledge-wide delete cannot tell the two apart.
+			if err := s.chunkRepo.DeleteChunks(ctx, knowledge.TenantID, chunkIDs(insertChunks)); err != nil {
 				logger.Errorf(ctx, "Delete chunks failed: %v", err)
 			}
 
-			// delete index
-			if err := retrieveEngine.DeleteByKnowledgeIDList(
-				ctx, []string{knowledge.ID}, embeddingModel.GetDimensions(), kb.Type,
+			if err := deleteIndexedChunks(
+				ctx, retrieveEngine, chunkIDs(textChunks), embeddingModel.GetDimensions(), kb.Type,
 			); err != nil {
 				logger.Errorf(ctx, "Delete index failed: %v", err)
 			}
@@ -1012,10 +1105,10 @@ func (s *knowledgeService) processChunks(ctx context.Context,
 		if aborted, status := s.isKnowledgeAborted(ctx, knowledge.TenantID, knowledge.ID); aborted {
 			logger.Infof(ctx, "Knowledge aborted (%s) after indexing: %s", status, knowledge.ID)
 			if status == types.ParseStatusDeleting {
-				if err := s.chunkRepo.DeleteChunksByKnowledgeID(ctx, knowledge.TenantID, knowledge.ID); err != nil {
+				if err := s.chunkRepo.DeleteChunks(ctx, knowledge.TenantID, chunkIDs(insertChunks)); err != nil {
 					logger.Warnf(ctx, "Failed to cleanup chunks after deletion detected: %v", err)
 				}
-				if err := retrieveEngine.DeleteByKnowledgeIDList(ctx, []string{knowledge.ID}, embeddingModel.GetDimensions(), kb.Type); err != nil {
+				if err := deleteIndexedChunks(ctx, retrieveEngine, chunkIDs(textChunks), embeddingModel.GetDimensions(), kb.Type); err != nil {
 					logger.Warnf(ctx, "Failed to cleanup index after deletion detected: %v", err)
 				}
 			}
@@ -4083,7 +4176,8 @@ func (s *knowledgeService) ProcessManualUpdate(ctx context.Context, t *asynq.Tas
 		ParseJobWorkingBytes(0, nil, []string{payload.Content}), requestWorkerWork)
 	if err != nil {
 		if isLastRetry {
-			s.markKnowledgeParseBudgetRefused(ctx, payload.TenantID, payload.KnowledgeID, err)
+			s.markKnowledgeParseBudgetRefused(ctx, payload.TenantID, payload.KnowledgeBaseID,
+				payload.KnowledgeID, 0, err)
 		}
 		return err
 	}
@@ -4197,11 +4291,14 @@ func (s *knowledgeService) ProcessManualUpdate(ctx context.Context, t *asynq.Tas
 // markKnowledgeParseBudgetRefused records that a parse never started because
 // the host was already at its parse-work budget. It is only called on the
 // final retry: earlier attempts leave the row to the queue's next delivery, and
-// writing "failed" then would be premature. The user-facing message says the
-// parse did not start and that a retry will work -- the admission's own error
-// text is kept out of the row and only logged.
+// writing "failed" then would be premature. The write is a conditional,
+// column-scoped update: a cancel, delete, source replacement or newer attempt
+// that landed after this run read the row must win, and the row's other
+// columns must never be written back from a stale snapshot. The user-facing
+// message says the parse did not start and that a retry will work -- the
+// admission's own error text is kept out of the row and only logged.
 func (s *knowledgeService) markKnowledgeParseBudgetRefused(
-	ctx context.Context, tenantID uint64, knowledgeID string, cause error,
+	ctx context.Context, tenantID uint64, knowledgeBaseID, knowledgeID string, attempt int, cause error,
 ) {
 	logger.Warnf(ctx, "parse work budget refused %s on its final retry: %v", knowledgeID, cause)
 	knowledge, err := s.repo.GetKnowledgeByID(ctx, tenantID, knowledgeID)
@@ -4209,11 +4306,33 @@ func (s *knowledgeService) markKnowledgeParseBudgetRefused(
 		logger.Warnf(ctx, "cannot record parse budget refusal for %s: %v", knowledgeID, err)
 		return
 	}
-	knowledge.ParseStatus = types.ParseStatusFailed
-	knowledge.ErrorMessage = "服务器正在处理的文档过多，本次解析未开始；请稍后在文档列表中重新解析"
-	knowledge.UpdatedAt = time.Now()
-	if err := s.repo.UpdateKnowledge(ctx, knowledge); err != nil {
+	switch knowledge.ParseStatus {
+	case types.ParseStatusPending, types.ParseStatusProcessing, types.ParseStatusFinalizing:
+	default:
+		logger.Infof(ctx, "parse budget refusal for %s skipped: row is %s", knowledgeID, knowledge.ParseStatus)
+		return
+	}
+	if attempt > 0 && s.tracker().LatestAttempt(ctx, knowledgeID) > attempt {
+		logger.Infof(ctx, "parse budget refusal for %s skipped: attempt %d superseded", knowledgeID, attempt)
+		return
+	}
+	message := "服务器正在处理的文档过多，本次解析未开始；请稍后在文档列表中重新解析"
+	updated, err := s.repo.MarkKnowledgeParseBudgetRefused(
+		ctx, tenantID, knowledgeBaseID, knowledgeID, knowledge.UpdatedAt, attempt, message)
+	if err != nil {
 		logger.Errorf(ctx, "failed to record parse budget refusal for %s: %v", knowledgeID, err)
+		return
+	}
+	if !updated {
+		logger.Infof(ctx, "parse budget refusal for %s lost the row to another writer; leaving it alone", knowledgeID)
+		return
+	}
+	// This marker can pre-empt the dead-letter callback (which skips a row that
+	// is already failed), so close the attempt's root span here; otherwise the
+	// timeline stays "进行中" with no task behind it.
+	if attempt > 0 {
+		s.tracker().FinalizeAttempt(ctx, knowledgeID, attempt, types.SpanStatusFailed,
+			nil, "PARSE_BUDGET_EXHAUSTED", message)
 	}
 }
 
@@ -4249,7 +4368,8 @@ func (s *knowledgeService) ProcessDocument(ctx context.Context, t *asynq.Task) e
 		// will not deliver this task again, so an unrecorded failure leaves the
 		// row "pending" with nothing behind it.
 		if isLastRetry {
-			s.markKnowledgeParseBudgetRefused(ctx, payload.TenantID, payload.KnowledgeID, err)
+			s.markKnowledgeParseBudgetRefused(ctx, payload.TenantID, payload.KnowledgeBaseID,
+				payload.KnowledgeID, payload.Attempt, err)
 		}
 		return err
 	}

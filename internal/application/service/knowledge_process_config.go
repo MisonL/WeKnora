@@ -188,6 +188,17 @@ func resolveFileImportProcessConfig(
 		eff.EnableMultimodel = *enableMultimodel
 	}
 
+	// The KB's own settings are validated on write; the merged result also has
+	// to be when the request carries chunking overrides, because an override
+	// can combine invalidly with them (and this is the only gate the file-upload
+	// path passes through). Validating the merged config, not only the override,
+	// catches inherited values too.
+	if processOverrides != nil && processOverrides.ChunkingConfig != nil {
+		if err := eff.ChunkingConfig.Validate(); err != nil {
+			return eff, werrors.NewBadRequestError(err.Error())
+		}
+	}
+
 	if processOverrides != nil {
 		if err := validateEffectiveProcessOverrides(eff, []string{fileType}); err != nil {
 			return eff, err
@@ -208,6 +219,11 @@ func ValidateProcessOverrides(
 ) error {
 	if overrides == nil {
 		return nil
+	}
+	if overrides.ChunkingConfig != nil {
+		if err := ResolveProcessConfig(kb, overrides).ChunkingConfig.Validate(); err != nil {
+			return werrors.NewBadRequestError(err.Error())
+		}
 	}
 	return validateEffectiveProcessOverrides(ResolveProcessConfig(kb, overrides), fileTypes)
 }
@@ -264,6 +280,11 @@ func ApplyKnowledgeProcessOverrides(
 	}
 	if processOverrides == nil {
 		return eff, nil
+	}
+	if processOverrides.ChunkingConfig != nil {
+		if err := eff.ChunkingConfig.Validate(); err != nil {
+			return eff, werrors.NewBadRequestError(err.Error())
+		}
 	}
 	if err := validateEffectiveProcessOverrides(eff, fileTypes); err != nil {
 		return eff, err

@@ -237,11 +237,11 @@ type EmbedChannel struct {
 | POST | `/api/v1/agents/:id/embed-channels` | Admin | 为 Agent 创建渠道 |
 | GET | `/api/v1/agents/:id/embed-channels` | Viewer | 列出某 Agent 的渠道 |
 | GET | `/api/v1/embed-channels` | Viewer | 列出租户全部渠道 |
-| GET | `/api/v1/embed-channels/:channel_id` | Viewer | 渠道详情（含 `publish_token`） |
+| GET | `/api/v1/embed-channels/:channel_id` | Admin | 渠道详情（含 `publish_token`） |
 | PUT | `/api/v1/embed-channels/:channel_id` | Admin | 更新渠道配置 |
 | DELETE | `/api/v1/embed-channels/:channel_id` | Admin | 删除渠道（软删除） |
 | POST | `/api/v1/embed-channels/:channel_id/rotate-token` | Admin | 轮换 `publish_token`（旧 token 及所有已签发会话签名立即失效） |
-| POST | `/api/v1/embed-channels/:channel_id/preview-session` | Viewer | 签发预览用短效会话 token（管理台预览挂件） |
+| POST | `/api/v1/embed-channels/:channel_id/preview-session` | Admin | 签发预览用短效会话 token（管理台预览挂件） |
 | GET | `/api/v1/embed-channels/:channel_id/stats` | Viewer | 渠道会话统计 |
 
 ### 公开 API（匿名访问，Embed 鉴权）

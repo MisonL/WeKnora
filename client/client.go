@@ -429,6 +429,10 @@ type APIError struct {
 	// server sent none or a form this client does not parse. A 429 carries it
 	// so a caller can wait the stated time instead of backing off blindly.
 	RetryAfter int
+	// Details is the server envelope's "details" object, verbatim. Uploads use
+	// it to report a row that was stored but whose parse job could not start
+	// (details.knowledge_id): retrying the upload would store a second copy.
+	Details json.RawMessage
 }
 
 func (e *APIError) Error() string {
@@ -452,6 +456,7 @@ const (
 	ServerErrServiceUnavailable = 1008
 	ServerErrTimeout            = 1009
 	ServerErrValidation         = 1010
+	ServerErrPayloadTooLarge    = 1011
 	// ServerErrKnowledgeEnqueueFailed (2500) is the response to an upload that
 	// was stored but whose parse job could not be queued. The row exists, so a
 	// caller should reparse it rather than upload the file again.
@@ -460,8 +465,26 @@ const (
 
 // newAPIError builds an *APIError from a non-2xx response's status and raw body,
 // extracting the server's structured {"code":N} when the body is JSON.
+//
+// Details is read from both the bare {"details":...} shape and the API's
+// envelope {"success":false,"error":{"details":...}}, matching extractServerCode.
+// Reading only the top level left it empty against this server, so callers that
+// key on error.details (the 503/2500 upload's knowledge_id) never saw it.
 func newAPIError(status int, body []byte) *APIError {
-	return &APIError{StatusCode: status, Body: string(body), Code: extractServerCode(body)}
+	err := &APIError{StatusCode: status, Body: string(body), Code: extractServerCode(body)}
+	var envelope struct {
+		Details json.RawMessage `json:"details"`
+		Error   struct {
+			Details json.RawMessage `json:"details"`
+		} `json:"error"`
+	}
+	if json.Unmarshal(body, &envelope) == nil {
+		err.Details = envelope.Details
+		if len(err.Details) == 0 {
+			err.Details = envelope.Error.Details
+		}
+	}
+	return err
 }
 
 // newAPIErrorFromResponse is newAPIError plus the Retry-After hint. Every call

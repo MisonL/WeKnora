@@ -323,7 +323,12 @@ func (f *Fetcher) pinnedDialContext() func(context.Context, string, string) (net
 			return nil, fmt.Errorf("invalid address %s: %w", address, err)
 		}
 		if utils.IsSystemProxy(address) || utils.IsSSRFWhitelisted(host) {
-			return (&net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}).DialContext(ctx, network, address)
+			// Delegate to the shared dialer instead of dialing the name here:
+			// a host that matched only through a whitelisted CIDR must be
+			// resolved once, every answer checked, and the connection pinned
+			// to a validated IP. Dialing the name again re-opens the DNS
+			// rebinding window the shared path closes.
+			return utils.SSRFSafeDialContext(ctx, network, address)
 		}
 		// Whitelist-only mode refuses a non-whitelisted name before the
 		// lookup (#3378).
@@ -389,6 +394,9 @@ func (f *Fetcher) resolvePinnedTarget(ctx context.Context, rawURL string) (pinne
 	// lookup (#3378); a whitelisted one is still resolved to pin the render.
 	if err := utils.CheckSSRFWhitelistOnly(parsedURL.Hostname()); err != nil {
 		return pinnedTarget{}, newFetchError(ErrorSSRFRejected, false, "%w", err)
+	}
+	if utils.IsRestrictedPort(port) {
+		return pinnedTarget{}, newFetchError(ErrorSSRFRejected, false, "port %s is restricted", port)
 	}
 	ips, err := f.resolveIPs(ctx, parsedURL.Hostname())
 	if err != nil {

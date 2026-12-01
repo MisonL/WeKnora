@@ -259,9 +259,53 @@ func TestProcessChunksSkipsCompletionWhenSupersededWhileIndexing(t *testing.T) {
 		[]types.ParsedChunk{{Content: "body", Seq: 0, Start: 0, End: 4, ParentIndex: -1}})
 
 	require.NoError(t, err)
-	assert.Equal(t, 1, svc.chunkRepo.(*chunkWriteCountingRepo).deletes, "the run passed the entry guard")
+	// Superseded before the knowledge-wide cleanup: wiping chunks now would
+	// delete the chunks the newer attempt already wrote, so the run stops
+	// without touching them.
+	assert.Zero(t, svc.chunkRepo.(*chunkWriteCountingRepo).deletes,
+		"a superseded run must not wipe the newer attempt's chunks")
 	assert.Empty(t, repo.updates, "the superseded run must not save its final state")
 	assert.Zero(t, enqueuer.postProcess)
+}
+
+// A fenced cleanup that loses the race must touch nothing: the repository
+// already removed (or kept) the rows atomically, and the run must not fall
+// through to writing new chunks over the winner's.
+func TestProcessChunksStopsWhenFencedCleanupSeesNewerAttempt(t *testing.T) {
+	enqueuer := &slotReleaseEnqueuer{}
+	svc, repo, kb, ctx := newIndexingHarness(processingKnowledge(), enqueuer, newAttemptTracker(1))
+	fenced := &attemptFencedChunkRepo{deleted: false}
+	svc.chunkRepo = fenced
+
+	err := svc.processChunks(withAttempt(ctx, 1), kb, repo.knowledge,
+		[]types.ParsedChunk{{Content: "body", Seq: 0, Start: 0, End: 4, ParentIndex: -1}})
+
+	require.NoError(t, err)
+	assert.True(t, fenced.fenced, "the fenced delete must be the path taken")
+	assert.Empty(t, repo.updates, "the superseded run must not save its final state")
+	assert.Zero(t, enqueuer.postProcess)
+}
+
+// attemptFencedChunkRepo is a chunk repository that advertises the fenced
+// cleanup capability; `deleted` controls what the fence reports.
+type attemptFencedChunkRepo struct {
+	chunkWriteCountingRepo
+	ids     []string
+	deleted bool
+	fenced  bool
+}
+
+func (r *attemptFencedChunkRepo) ListChunkIDsByKnowledgeID(
+	context.Context, uint64, string,
+) ([]string, error) {
+	return r.ids, nil
+}
+
+func (r *attemptFencedChunkRepo) DeleteChunksByKnowledgeIDIfAttemptCurrent(
+	context.Context, uint64, string, int,
+) (bool, error) {
+	r.fenced = true
+	return r.deleted, nil
 }
 
 type failingEnqueuer struct {

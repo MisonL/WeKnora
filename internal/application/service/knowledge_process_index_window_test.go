@@ -54,11 +54,23 @@ func (e *chunkIndexWindowEngine) DeleteByKnowledgeIDList(context.Context, []stri
 	return nil
 }
 
+func (e *chunkIndexWindowEngine) DeleteByChunkIDList(_ context.Context, ids []string, _ int, _ string) error {
+	e.indexDeletes++
+	for _, id := range ids {
+		for i := range e.indexed {
+			if e.indexed[i].ChunkID == id {
+				e.indexed = append(e.indexed[:i], e.indexed[i+1:]...)
+				break
+			}
+		}
+	}
+	return nil
+}
+
 type chunkIndexWindowTenantRepo struct {
 	quotaTenantRepo
 	adjusted int64
 }
-
 
 func (r *chunkIndexWindowTenantRepo) AdjustStorageUsed(_ context.Context, _ uint64, delta int64) error {
 	r.adjusted += delta
@@ -150,7 +162,11 @@ func TestProcessChunksChecksWholeDocumentQuotaBeforeIndexingWindows(t *testing.T
 	require.NoError(t, svc.processChunks(ctx, kb, knowledge, chunks))
 	require.Equal(t, types.ParseStatusFailed, knowledge.ParseStatus)
 	require.Empty(t, engine.indexSizes, "quota must be checked before writing any window")
-	require.Equal(t, 2, svc.chunkRepo.(*indexRetryChunkRepo).deletes)
+	// Entry cleanup still drops the previous content; the failure cleanup now
+	// targets only this run's chunk ids and is counted separately.
+	require.Equal(t, 1, svc.chunkRepo.(*indexRetryChunkRepo).deletes)
+	require.Equal(t, 1, svc.chunkRepo.(*indexRetryChunkRepo).deleteByIDs)
+	require.NotEmpty(t, svc.chunkRepo.(*indexRetryChunkRepo).deletedIDs)
 	require.Zero(t, tenantRepo.adjusted)
 }
 
@@ -172,7 +188,9 @@ func TestProcessChunksRollsBackEarlierIndexWindows(t *testing.T) {
 			require.Len(t, engine.indexSizes, 2, "do not send later windows after a failure")
 			require.Empty(t, engine.indexed, "earlier windows must be rolled back with the failed document")
 			require.Equal(t, 2, engine.indexDeletes)
-			require.Equal(t, 2, svc.chunkRepo.(*indexRetryChunkRepo).deletes)
+			require.Equal(t, 1, svc.chunkRepo.(*indexRetryChunkRepo).deletes)
+			require.Equal(t, 1, svc.chunkRepo.(*indexRetryChunkRepo).deleteByIDs)
+			require.NotEmpty(t, svc.chunkRepo.(*indexRetryChunkRepo).deletedIDs)
 			require.Zero(t, tenantRepo.adjusted)
 			require.Zero(t, knowledge.StorageSize)
 			require.Empty(t, knowledge.EnableStatus)

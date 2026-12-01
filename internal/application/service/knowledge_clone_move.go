@@ -1589,6 +1589,11 @@ func (s *knowledgeService) moveKnowledgeReparse(
 	if err := s.cleanupKnowledgeResources(ctx, &cleanup); err != nil {
 		return fmt.Errorf("failed to clean up source: %w", err)
 	}
+	// cleanupKnowledgeResources settled this document's ledger into the tenant
+	// meter and zeroed the row. The transfer checkpoint below applies the delta
+	// between its two snapshots, so it must see that same zero ledger; carrying
+	// the pre-cleanup size here would refund the bytes a second time.
+	before.StorageSize = cleanup.StorageSize
 	if err := s.repo.DeleteKnowledgeTagRelations(ctx, knowledge.ID); err != nil {
 		return err
 	}

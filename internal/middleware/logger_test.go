@@ -525,3 +525,48 @@ func TestSanitizeBodyMasksCookieField(t *testing.T) {
 		}
 	}
 }
+
+// Response bodies carry credentials too: a system admin creating a user gets
+// the generated password back once, embed exchange returns a session token and
+// its signature, channel management returns the publish token, and presigned
+// downloads return a URL with a sig. The access log records JSON responses, so
+// each of these keys has to be in the redaction set.
+func TestSanitizeBodyMasksResponseCredentials(t *testing.T) {
+	body := `{"generated_password":"synthetic-gen-pw","session_token":"ems_synthetic",` +
+		`"sig":"synthetic-sig","publish_token":"em_synthetic","name":"visible"}`
+	got := sanitizeBody(body)
+	for _, secret := range []string{"synthetic-gen-pw", "ems_synthetic", "synthetic-sig", "em_synthetic"} {
+		if strings.Contains(got, secret) {
+			t.Fatalf("response credential %q leaked: %s", secret, got)
+		}
+	}
+	if !strings.Contains(got, "visible") {
+		t.Fatalf("non-secret field was removed: %s", got)
+	}
+	if !json.Valid([]byte(got)) {
+		t.Fatalf("sanitizeBody produced invalid JSON: %s", got)
+	}
+}
+
+// A presigned download URL carries its signature inside the URL value, not in
+// a key, so the key-name rule never saw it. The URL alone authorizes the
+// download until it expires.
+func TestSanitizeBodyMasksPresignedURLSignatures(t *testing.T) {
+	body := `{"url":"https://bucket.oss-cn-hangzhou.aliyuncs.com/a.png?Expires=1&OSSAccessKeyId=LTAIxxxx&Signature=SECRETSIG%3D",` +
+		`"s3":"https://b.s3.amazonaws.com/a.png?X-Amz-Signature=SECRETSIG2&X-Amz-Credential=SECRETCRED",` +
+		`"local":"https://kb.example.com/r/abc?file_path=x&sig=SECRETSIG3","name":"visible"}`
+	got := sanitizeBody(body)
+	for _, secret := range []string{"SECRETSIG", "SECRETCRED"} {
+		if strings.Contains(got, secret) {
+			t.Fatalf("presigned credential %q leaked: %s", secret, got)
+		}
+	}
+	for _, keep := range []string{"a.png", "file_path=x", "visible"} {
+		if !strings.Contains(got, keep) {
+			t.Fatalf("the redaction removed %q: %s", keep, got)
+		}
+	}
+	if !json.Valid([]byte(got)) {
+		t.Fatalf("sanitizeBody produced invalid JSON: %s", got)
+	}
+}

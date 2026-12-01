@@ -1656,6 +1656,12 @@ func (s *knowledgeBaseService) DuplicateKnowledgeBase(
 	targetKB.EnsureDefaults()
 	targetKB.Normalize()
 
+	// The copy is a new write: a source row written before the bounds existed
+	// must not be replicated into a KB this version would refuse to create.
+	if err := targetKB.ChunkingConfig.Validate(); err != nil {
+		return nil, apperrors.NewBadRequestError(err.Error())
+	}
+
 	if targetKB.HasVectorStore() {
 		if err := s.validateVectorStoreBinding(ctx, tenantID, *targetKB.VectorStoreID); err != nil {
 			return nil, err

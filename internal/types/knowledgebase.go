@@ -7,6 +7,7 @@ import (
 	"log"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/Tencent/WeKnora/internal/utils"
 	"gorm.io/gorm"
@@ -322,7 +323,25 @@ const (
 	ChildChunkSizeMax  = 10000
 	TokenLimitMin      = 0
 	TokenLimitMax      = 100000
-	ChunkSeparatorsMax = 20
+	// TokenLimitMinPositive rejects budgets too small to be meaningful. A
+	// token_limit of 1 is accepted by the schema but makes the splitter emit
+	// one chunk per rune (hundreds of thousands of rows and vectors for a
+	// single document); positive values must leave room for real content.
+	TokenLimitMinPositive = 16
+	ChunkSeparatorsMax    = 20
+	// SeparatorMaxRunes bounds one separator entry. The splitter compiles each
+	// separator into a regexp on every recursive call, so an unbounded entry
+	// turns parsing into minutes of uninterruptible CPU.
+	SeparatorMaxRunes = 128
+	// ChunkLanguagesMax and TableMetadataInstructionsMaxBytes mirror the
+	// documented x-agent limits; until they were enforced here only the schema
+	// said so.
+	ChunkLanguagesMax                 = 20
+	TableMetadataInstructionsMaxBytes = 4000
+	// Defaults used when parent/child sizes are left at zero. Keep in sync with
+	// chunker.DeriveParentChildConfigs.
+	DefaultParentChunkSize = 4096
+	DefaultChildChunkSize  = 384
 )
 
 // Validate rejects a chunking configuration outside the documented bounds.
@@ -345,8 +364,46 @@ func (c ChunkingConfig) Validate() error {
 	if c.TokenLimit < TokenLimitMin || c.TokenLimit > TokenLimitMax {
 		return fmt.Errorf("token_limit must be between %d and %d (got %d)", TokenLimitMin, TokenLimitMax, c.TokenLimit)
 	}
+	if c.TokenLimit > 0 && c.TokenLimit < TokenLimitMinPositive {
+		return fmt.Errorf("token_limit must be 0 or at least %d (got %d)", TokenLimitMinPositive, c.TokenLimit)
+	}
+	switch c.Strategy {
+	case "", "auto", "heading", "heuristic", "recursive", "legacy":
+	default:
+		return fmt.Errorf("strategy must be one of auto, heading, heuristic, recursive or legacy (got %q)", c.Strategy)
+	}
 	if len(c.Separators) > ChunkSeparatorsMax {
 		return fmt.Errorf("separators must contain at most %d entries (got %d)", ChunkSeparatorsMax, len(c.Separators))
+	}
+	for _, separator := range c.Separators {
+		if utf8.RuneCountInString(separator) > SeparatorMaxRunes {
+			return fmt.Errorf("each separator must be at most %d characters (got one with %d)",
+				SeparatorMaxRunes, utf8.RuneCountInString(separator))
+		}
+	}
+	if len(c.Languages) > ChunkLanguagesMax {
+		return fmt.Errorf("languages must contain at most %d entries (got %d)",
+			ChunkLanguagesMax, len(c.Languages))
+	}
+	if len(c.TableMetadataInstructions) > TableMetadataInstructionsMaxBytes {
+		return fmt.Errorf("table_metadata_instructions must be at most %d bytes (got %d)",
+			TableMetadataInstructionsMaxBytes, len(c.TableMetadataInstructions))
+	}
+	if c.EnableParentChild {
+		// Compare the sizes the splitter will actually use: zero means "use the
+		// default", so parent=0 with child=5000 would otherwise pass here and
+		// still produce parent 4096 < child 5000 at runtime.
+		parent, child := c.ParentChunkSize, c.ChildChunkSize
+		if parent == 0 {
+			parent = DefaultParentChunkSize
+		}
+		if child == 0 {
+			child = DefaultChildChunkSize
+		}
+		if parent < child {
+			return fmt.Errorf("parent_chunk_size (%d) must not be smaller than child_chunk_size (%d)",
+				parent, child)
+		}
 	}
 	return nil
 }

@@ -248,6 +248,7 @@ func retryableForCode(code ErrorCode) *bool {
 		CodeUploadFileNotFound, CodeKBIDRequired, CodeKBNotFound,
 		CodeProjectLinkCorrupt, CodeLocalConfigCorrupt, CodeLocalKeychainDenied,
 		CodeLocalFileIO, CodeLocalProfileNotFound, CodeSessionCreateFailed,
+		CodeResourceStoredUnparsed,
 		CodeServerIncompatibleVersion:
 		return boolPtr(false)
 	}

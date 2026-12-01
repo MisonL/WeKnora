@@ -1304,6 +1304,57 @@ func (r *chunkRepository) DeleteChunksByKnowledgeID(ctx context.Context, tenantI
 	).Delete(&types.Chunk{}).Error
 }
 
+// ListChunkIDsByKnowledgeID returns every chunk id recorded for the knowledge,
+// soft-deleted rows included. A parse cleanup deletes engine-side vectors by
+// these ids so it cannot touch chunks a newer attempt wrote after the
+// snapshot.
+func (r *chunkRepository) ListChunkIDsByKnowledgeID(
+	ctx context.Context, tenantID uint64, knowledgeID string,
+) ([]string, error) {
+	var ids []string
+	err := r.db.WithContext(ctx).Unscoped().Model(&types.Chunk{}).
+		Where("tenant_id = ? AND knowledge_id = ?", tenantID, knowledgeID).
+		Pluck("id", &ids).Error
+	return ids, err
+}
+
+// DeleteChunksByKnowledgeIDIfAttemptCurrent deletes the knowledge's chunks in
+// the same transaction that proves `attempt` is still the newest run. On
+// PostgreSQL it takes the per-knowledge advisory lock OpenAttempt takes, so a
+// newer attempt either waits for this delete or is visible here and turns it
+// into a no-op. The bool reports whether the delete ran.
+func (r *chunkRepository) DeleteChunksByKnowledgeIDIfAttemptCurrent(
+	ctx context.Context, tenantID uint64, knowledgeID string, attempt int,
+) (bool, error) {
+	deleted := false
+	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if tx.Dialector.Name() == "postgres" {
+			if err := tx.Exec(
+				"SELECT pg_advisory_xact_lock(hashtext(?))", knowledgeID,
+			).Error; err != nil {
+				return err
+			}
+		}
+		var latest int
+		if err := tx.Raw(
+			"SELECT COALESCE(MAX(attempt), 0) FROM knowledge_processing_spans WHERE knowledge_id = ?",
+			knowledgeID,
+		).Scan(&latest).Error; err != nil {
+			return err
+		}
+		if latest > attempt {
+			return nil
+		}
+		if err := tx.Where("tenant_id = ? AND knowledge_id = ?", tenantID, knowledgeID).
+			Delete(&types.Chunk{}).Error; err != nil {
+			return err
+		}
+		deleted = true
+		return nil
+	})
+	return deleted, err
+}
+
 // PurgeSupersededChunksByKnowledgeID permanently removes only soft-deleted
 // chunks that have an active replacement from a later parse at the same
 // document position and chunk type. This intentionally does not purge an
