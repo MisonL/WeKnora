@@ -49,10 +49,11 @@
 |---|---|
 | 通过 STS 使用 OSS（`ram_role_arn`） | 阿里云 OSS 凭据改为按实例通过 AssumeRole（`github.com/aliyun/credentials-go`）获取，不再依赖静态 AK。附带启动探针、STS 端点故障期间继续使用有效缓存凭据的退避策略，以及 `GET /system/admin/diagnostics/sts`（认证模式、刷新计数、令牌寿命、最近错误码；仅系统管理员）。 |
 | 存储写入闸门 | `ram_role_arn` 后端只能来自环境配置：不能通过 UI/API 创建或修改，且为只读（fail-closed），避免把某个空间的存储指向任意角色。 |
-| Wiki 定时生成 | 知识库可自行决定 Wiki 生成时机：`on_change`（默认，每篇文档触发一次）、`daily` 或 `weekly`，一天可配置多个时间点。窗口之间解析完成的文档会把摄入操作暂存，在下一个窗口统一消费，不再阻塞队列。已在知识库编辑器、`PUT /initialization/config` 与 `weknora kb schedule` 中开放。 |
+| Wiki 定时生成 | 知识库可自行决定 Wiki 生成时机：`on_change`（默认，每篇文档触发一次）、`daily` 或 `weekly`，一天可配置多个时间点。窗口之间解析完成的文档会把摄入操作暂存，在下一个窗口统一消费，不再阻塞队列。已在知识库编辑器、`PUT /initialization/config` 与 `weknora kb schedule` 中开放，编辑器的计划配置键在所有已支持语言中都有本地化文案。 |
 | 软删除墓碑清理 | 巡检现在会物理清理超过保留期的软删除文档（需显式开启 `WEKNORA_TOMBSTONE_RETENTION_DAYS`，`WEKNORA_TOMBSTONE_DRY_RUN` 可先演练），连同其 chunk、chunk 版本、向量、处理 span、队列项与标签关联一并删除。此前每次批量删除都会永久留下残留行。退款重试会先删除外部引擎中的向量再结算台账；知识库已被删除的文档由该库的删除任务结算。 |
-| 上传准入与解析预算 | 在途上传受 `UPLOAD_MAX_CONCURRENCY`、`UPLOAD_BIG_BYTES`、`UPLOAD_MAX_INFLIGHT_BYTES` 约束，其产生的解析任务受 `UPLOAD_MAX_BACKGROUND_BYTES`、`UPLOAD_MAX_BACKGROUND_JOBS` 约束。被拒绝的上传返回 429 并带 `Retry-After`；文档已保存但解析任务无法入队时返回 503 与 `resource.stored_unparsed`（2500）及 `knowledge_id`，不再留下永远停在 `pending` 的行。SDK 的上传改为边读磁盘边发送，每个请求体都有按声明大小推导的读取截止时间。 |
+| 上传准入与解析预算 | 在途上传受 `UPLOAD_MAX_CONCURRENCY`、`UPLOAD_BIG_BYTES`、`UPLOAD_MAX_INFLIGHT_BYTES` 约束，其产生的解析任务受 `UPLOAD_MAX_BACKGROUND_BYTES`、`UPLOAD_MAX_BACKGROUND_JOBS` 约束。被拒绝的上传返回 429 并带 `Retry-After`；文档已保存但解析任务无法入队时返回 503 与 `resource.stored_unparsed`（2500）及 `knowledge_id`，不再留下永远停在 `pending` 的行。会话内聊天附件、临时文档与 embed 聊天附件占用同一份槽位与字节预算。SDK 的上传改为边读磁盘边发送，每个请求体都有按声明大小推导的读取截止时间，预留交接清扫只在可能有认领过期时才探测队列。 |
 | 引导管理员令牌 | 注册时提升平台管理员除匹配邮箱外，还必须在请求体中携带 `WEKNORA_BOOTSTRAP_SYSTEM_ADMIN_TOKEN`；共享链接注册（`POST /auth/register-by-invite`）同样透传 `bootstrap_token`。 |
+| FAQ 导入导出工具链 | Go SDK 可将 FAQ 条目导出为可直接再导入的 JSON 快照、读取导入进度，并从磁盘流式上传。CLI 的 FAQ 导入/导出退出码跟随操作结果而不是等待过程，混合导出会重试并双向计数，文件落盘即可读，标签身份按名称传递。 |
 
 ### 修复
 
@@ -63,21 +64,23 @@
 | 无法解密的密文 | 密钥缺失或轮换时，加载路径曾把凭据字段清空并在保存时写回，破坏原密钥仍可恢复的密文。现在保留密文并在重新加密时还原（空间引擎配置、MCP 认证、数据源凭据）。 |
 | 部分更新清空字段 | 多个 PATCH/PUT 处理器解码到无法区分「未传」与「零值」的结构体，改一个字段会重置其余设置。请求类型现在在反序列化时记录字段是否出现，后续校验失败的请求也不例外。 |
 | LLM 重试 | 传输层重试与调用方重试预算相乘（一次瞬时故障触发请求风暴），过长的 `Retry-After` 被完全遵守。现在重试分级且有上限，`Retry-After` 有封顶，自带重试的调用方可关闭传输重试；取消不再上报为失败。 |
-| FAQ 导入导出 | 重试游标使用了会被跳过/合并条目污染的展示计数器，重试时会重放或漏掉一批。运营字段（启用/推荐）会同步，`SourceID` 改为哈希，重复导入更新同一行；失败条目 CSV 下载回退到鉴权的 `/files` 代理。 |
-| IM 问答队列 | 出队请求在 panic 屏障后执行，队列无法核算时 fail-closed；问答调用使用独立超时而非继承请求生命周期；`/search` 限流。 |
+| FAQ 导入导出 | 重试游标使用了会被跳过/合并条目污染的展示计数器，重试时会重放或漏掉一批；现在即使一次尝试在首批之前停下也能保留游标。运营字段（启用/推荐）会同步，`SourceID` 改为哈希，重复导入更新同一行。导入准入是每个知识库一把十分钟租约（`SET NX`，只有持有者可续期，Redis 不可用时 fail-closed），替换模式的删除按计划读取的身份做行级栅栏。索引删除失败时孤儿向量会交给删除任务；FAQ 知识写入失败不再泄漏存储预留；进度记录保持租户一致，不再对外暴露运行身份。失败条目 CSV 下载回退到鉴权的 `/files` 代理；编辑器保持 answer_strategy 与条目 id 不变，并正确区分上传拒绝类型；列表与导出背后的标签查询改为批量执行。 |
+| IM 问答队列 | 出队请求在 panic 屏障后执行，队列无法核算时 fail-closed；问答调用使用独立超时而非继承请求生命周期；`/search` 限流。消息去重按渠道隔离，匿名每 IP 限流在渠道查找之前执行，配置了并发上限时全局闸门与每用户预留同样 fail-closed，上游卡住会超时而不是一直占住本轮。 |
 | 检索 | 关闭生成问题后，生成问题行仍会出现在召回里（ParadeDB 的列比较过滤需要关键字形式）。 |
 | Chunk 插入 | 内嵌 `*types.Chunk` 自带的 `Flags` 字段使 GORM 绑定 NULL，绕过 `NOT NULL DEFAULT 1`，导致所有插入失败。 |
 | OCR 预算 | 密集页面在 5000 token 的 caption 预算处截断后整页丢弃。预算可配置（`OCR_MAX_TOKENS`，默认 16000），到预算时返回可用前缀，空表格单元的解码死循环会拒绝入库。 |
 | 数据库连接池 | 未设 `DB_MAX_OPEN_CONNS` 时使用 `database/sql` 的无上限默认值，并发突增会打开大量连接直到 Postgres 拒绝。现在默认上限 20，显式设置仍优先。 |
-| 宽口径请求头加密 | MCP 与模型自定义请求头中名为 `*access-key`、`*private-key`、`*password`、`*passphrase`、`*credential`、`Set-Cookie`、`*session` 的项与 API key 一样加密落库。 |
+| 认证与会话安全 | OIDC 账号按 issuer+subject 绑定，仅当 IdP 声明邮箱已验证时才接受邮箱匹配；刷新令牌轮换是原子的，重放已轮换的令牌会吊销它换出的会话；登录、刷新与匿名邀请各有独立的每 IP 预算，刷新遇到 429 不再被当成登出，聊天流也会如实上报限流错误。未知邮箱执行一次假的密码校验，避免用响应时间枚举账号；JWT 固定 HS256 且必须带过期时间；OIDC 回调只能回到请求自身的源。邀请的接受与撤销以原子认领解决竞态，改密码会吊销旧会话，同一秒签发的刷新令牌也带不同 id，跨租户切换遵守部署开关。 |
+| 软删除复活 | 整行保存不再把 `deleted_at = NULL` 写回：知识库、chunk、MCP 端点、embed 渠道、Agent 或用户行被其他写入者软删后保持删除状态；IM 渠道保存是限定列的更新，不会在删除之上插入一行活记录。 |
+| API 文档 | 上游合并曾把 `docs/docs.go` 解析回生成模板；现在重新内嵌 `swagger.json`，新路由能进入 `ReadDoc()` 并通过同步测试。 |
+| 宽口径请求头加密 | MCP 与模型自定义请求头中名为 `*access-key`、`*private-key`、`*password`、`*passphrase`、`*credential`、`Set-Cookie`、`Cookie`、`*session` 的项与 API key 一样加密落库。 |
 | SSRF 防护 | 联网抓取与解析引擎的外呼共用一套加固后的拨号器：所有解析结果都必须落在 CIDR 白名单内，端口在受限端口检查前先做规范化，被禁的协议、端口或主机在建连前即失败。 |
 | Embed 渠道 | 与受管键（`knowledge_base_ids`、`skill_names` 等）在 Unicode 大小写折叠下等价的载荷键会先被剔除再写入渠道值；webhook 请求体中的 `session_id` 与路径不一致时拒绝；匿名 embed JSON 路由限制请求体大小。 |
 | 分块配置 | 所有写入路径（知识库创建/更新、文档 `process_config`、`/initialization/*`、`/chunker/preview`）执行同一套边界校验，`chunk_size` 或 `token_limit` 为 1 的配置无法再从其他入口绕过。 |
-| FAQ 导入租约 | 导入准入是每个知识库一把十分钟租约（`SET NX`，只有持有者可续期，Redis 不可用时 fail-closed）；替换模式的删除按计划读取的 seq id 与内容哈希做行级栅栏。 |
 | 重解析台账 | 重解析按替换语义更新存储计数而不是累加，退款与结算按 chunk 幂等。 |
 | 解析尝试栅栏 | attempt 号在每知识库的 advisory lock 下分配并原子插入；被取代的运行在触碰 chunk 或向量前即停止，失败清理只删除本次运行自己写入的 id。 |
 | 迁移门禁 | 迁移失败会中止启动，而不是带着旧 schema 继续服务；启动时还会拒绝缺少分叉必需列、或带有无效 PostgreSQL 索引的数据库。上游的 IM 索引迁移改为 000140 / SQLite 000056，避免与分叉的 OIDC 迁移撞号。 |
-| 日志脱敏 | 预签名 URL 的签名参数（`Signature`、`X-Amz-Signature`、`sig`）即使出现在 URL 值里也会在结构化日志中掩码。 |
+| 日志脱敏与凭据回显 | 预签名 URL 的签名参数（`Signature`、`X-Amz-Signature`、`sig`）即使出现在 URL 值里也会在结构化日志中掩码；`Cookie` 也加入掩码键集合；访问日志脱敏器能处理嵌套 JSON 与截断、表单编码的请求体；IM 适配器错误、Langfuse 查询串与初始化处理器不再回显密钥；IM 渠道的创建/更新/启停只返回不含凭据的摘要。 |
 
 ### 构建、CI 与部署
 

@@ -152,6 +152,7 @@ git worktree remove --force /tmp/nora-baseline
 8. **解析尝试栅栏与墓碑结算**（`repository/knowledge_span_repo.go` 的 `OpenAttempt`、`repository/chunk.go` 的 `DeleteChunksByKnowledgeIDIfAttemptCurrent`、`service/knowledge_delete.go` 的 `DeleteTombstoneVectors`）：attempt 号在 advisory lock 下分配，清理只作用于仍是最新的 attempt；墓碑退款先删引擎向量再结算。合并上游时不要退回 `MAX+1` 或全量删除。
 9. **迁移门禁与版本号分配**（迁移失败即退出、必需列与无效索引自检；上游 IM 索引迁移用 000140 / SQLite 000056）：与上游再次撞号时，优先重排上游、分叉保留 OIDC 的 000137 / 000053。
 10. **SSRF 加固**（`internal/utils/security.go` 与联网抓取的共享拨号器）：所有 DNS 结果都必须匹配白名单，端口先规范化再判断；上游新增出站请求入口时也应走同一拨号器。
+11. **认证与会话加固**（`internal/handler/auth.go`、`internal/application/service/user.go`、`internal/types/user.go` 的 OIDC 绑定与刷新轮换、`internal/middleware/auth_public_ratelimit.go`）：OIDC 按 issuer+subject 绑定且只接受已验证邮箱，刷新令牌原子轮换并检测重放，登录/刷新/匿名邀请各有独立限流桶。合并上游 auth 改动时以这些行为为准，勿退回邮箱匹配或非原子轮换。
 
 ## 七、合并陷阱（已踩过的坑）
 
