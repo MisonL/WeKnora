@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/Tencent/WeKnora/internal/models/embedding"
 	"github.com/Tencent/WeKnora/internal/types"
@@ -124,4 +125,44 @@ func TestProcessChunksKeepsSupersededChunksWhenVectorDeleteFails(t *testing.T) {
 	assert.Positive(t, engine.byChunkIDCalls, "the snapshot ids are what the cleanup tries to delete")
 	assert.Zero(t, chunkRepo.purges,
 		"old chunk rows must stay addressable until their vectors are gone")
+}
+
+// perIDModelService resolves every model id except failID, which models a
+// workspace that switched embedding models and then removed the old one.
+type perIDModelService struct {
+	interfaces.ModelService
+	failID string
+}
+
+func (m perIDModelService) GetEmbeddingModel(
+	_ context.Context, id string,
+) (embedding.Embedder, error) {
+	if id == m.failID {
+		return nil, errors.New("embedding model not found")
+	}
+	return parentChildEmbedder{}, nil
+}
+
+// When the previous embedding model cannot be resolved, its old-dimension
+// vectors cannot be deleted by dimension. Purging the superseded chunk rows
+// would erase the only ids that address them, so the purge must wait.
+func TestProcessChunksSkipsSupersededPurgeWhenPreviousModelUnavailable(t *testing.T) {
+	knowledge := processingKnowledge()
+	processedAt := time.Now()
+	knowledge.ProcessedAt = &processedAt
+	knowledge.StorageSize = 10
+	knowledge.EmbeddingModelID = "old-model"
+	svc, _, kb, ctx := newIndexingHarness(knowledge, &slotReleaseEnqueuer{}, nil)
+	chunkRepo := &purgeRecordingFencedRepo{attemptFencedChunkRepo: attemptFencedChunkRepo{
+		ids: []string{"old-chunk"}, deleted: true,
+	}}
+	svc.chunkRepo = chunkRepo
+	svc.modelService = perIDModelService{failID: "old-model"}
+	svc.retrieveEngine = parentChildRetrieveRegistry{engine: &cleanupRecordingEngine{}}
+
+	err := svc.processChunks(withAttempt(ctx, 1), kb, knowledge, parsedBodyChunks())
+
+	require.NoError(t, err, "the parse itself is still valid; only the purge must wait")
+	assert.Zero(t, chunkRepo.purges,
+		"old chunk rows are the only address for the old model's vectors")
 }

@@ -50,7 +50,7 @@
 | 通过 STS 使用 OSS（`ram_role_arn`） | 阿里云 OSS 凭据改为按实例通过 AssumeRole（`github.com/aliyun/credentials-go`）获取，不再依赖静态 AK。附带启动探针、STS 端点故障期间继续使用有效缓存凭据的退避策略，以及 `GET /system/admin/diagnostics/sts`（认证模式、刷新计数、令牌寿命、最近错误码；仅系统管理员）。 |
 | 存储写入闸门 | `ram_role_arn` 后端只能来自环境配置：不能通过 UI/API 创建或修改，且为只读（fail-closed），避免把某个空间的存储指向任意角色。 |
 | Wiki 定时生成 | 知识库可自行决定 Wiki 生成时机：`on_change`（默认，每篇文档触发一次）、`daily` 或 `weekly`，一天可配置多个时间点。窗口之间解析完成的文档会把摄入操作暂存，在下一个窗口统一消费，不再阻塞队列。已在知识库编辑器、`PUT /initialization/config` 与 `weknora kb schedule` 中开放，编辑器的计划配置键在所有已支持语言中都有本地化文案。 |
-| 软删除墓碑清理 | 巡检现在会物理清理超过保留期的软删除文档（需显式开启 `WEKNORA_TOMBSTONE_RETENTION_DAYS`，`WEKNORA_TOMBSTONE_DRY_RUN` 可先演练），连同其 chunk、chunk 版本、向量、处理 span、队列项与标签关联一并删除。此前每次批量删除都会永久留下残留行。退款重试会先删除外部引擎中的向量再结算台账；知识库已被删除的文档由该库的删除任务结算。后台退款重试会补齐向量模型查询所需的租户身份，不再因缺少请求上下文而 panic。 |
+| 软删除墓碑清理 | 巡检现在会物理清理超过保留期的软删除文档（需显式开启 `WEKNORA_TOMBSTONE_RETENTION_DAYS`，`WEKNORA_TOMBSTONE_DRY_RUN` 可先演练），连同其 chunk、chunk 版本、向量、处理 span、队列项与标签关联一并删除。此前每次批量删除都会永久留下残留行。退款重试会先删除外部引擎中的向量再结算台账；知识库已被删除的文档由该库的删除任务结算。后台退款重试会补齐向量模型查询所需的租户身份，不再因缺少请求上下文而 panic；知识库已被删除的墓碑文档会先通过租户默认引擎删除向量再结算。 |
 | 上传准入与解析预算 | 在途上传受 `UPLOAD_MAX_CONCURRENCY`、`UPLOAD_BIG_BYTES`、`UPLOAD_MAX_INFLIGHT_BYTES` 约束，其产生的解析任务受 `UPLOAD_MAX_BACKGROUND_BYTES`、`UPLOAD_MAX_BACKGROUND_JOBS` 约束。被拒绝的上传返回 429 并带 `Retry-After`；文档已保存但解析任务无法入队时返回 503 与 `resource.stored_unparsed`（2500）及 `knowledge_id`，不再留下永远停在 `pending` 的行。会话内聊天附件、临时文档与 embed 聊天附件占用同一份槽位与字节预算。SDK 的上传改为边读磁盘边发送，每个请求体都有按声明大小推导的读取截止时间，预留交接清扫只在可能有认领过期时才探测队列。 |
 | 引导管理员令牌 | 注册时提升平台管理员除匹配邮箱外，还必须在请求体中携带 `WEKNORA_BOOTSTRAP_SYSTEM_ADMIN_TOKEN`；共享链接注册（`POST /auth/register-by-invite`）同样透传 `bootstrap_token`。 |
 | FAQ 导入导出工具链 | Go SDK 可将 FAQ 条目导出为可直接再导入的 JSON 快照、读取导入进度，并从磁盘流式上传。CLI 的 FAQ 导入/导出退出码跟随操作结果而不是等待过程，混合导出会重试并双向计数，文件落盘即可读，标签身份按名称传递。 |
@@ -78,9 +78,9 @@
 | Embed 渠道 | 与受管键（`knowledge_base_ids`、`skill_names` 等）在 Unicode 大小写折叠下等价的载荷键会先被剔除再写入渠道值；webhook 请求体中的 `session_id` 与路径不一致时拒绝；匿名 embed JSON 路由限制请求体大小。 |
 | 分块配置 | 所有写入路径（知识库创建/更新、文档 `process_config`、`/initialization/*`、`/chunker/preview`）执行同一套边界校验，`chunk_size` 或 `token_limit` 为 1 的配置无法再从其他入口绕过。 |
 | 重解析台账 | 重解析按替换语义更新存储计数而不是累加，退款与结算按 chunk 幂等。 |
-| 解析尝试栅栏 | attempt 号在每知识库的 advisory lock 下分配并原子插入；被取代的运行在触碰 chunk 或向量前即停止，失败清理只删除本次运行自己写入的 id。chunk id 快照失败时改为重试解析，不再退化为整篇删除向量；旧向量删除失败时保留被取代的 chunk 行，直到删除成功。 |
+| 解析尝试栅栏 | attempt 号在每知识库的 advisory lock 下分配并原子插入；被取代的运行在触碰 chunk 或向量前即停止，失败清理只删除本次运行自己写入的 id。chunk id 快照失败时改为重试解析，不再退化为整篇删除向量；旧向量删除失败时保留被取代的 chunk 行，直到删除成功；上一版 embedding 模型无法解析时延后清理，避免遗留旧维度向量。 |
 | 迁移门禁 | 迁移失败会中止启动，而不是带着旧 schema 继续服务；启动时还会拒绝缺少分叉必需列、或带有无效 PostgreSQL 索引的数据库。上游的 IM 索引迁移改为 000140 / SQLite 000056，避免与分叉的 OIDC 迁移撞号。 |
-| 日志脱敏与凭据回显 | 预签名 URL 的签名参数（`Signature`、`X-Amz-Signature`、`sig`）即使出现在 URL 值里、或以 JSON 转义形式出现（解码后会再次脱敏），也会在结构化日志中掩码；`Cookie` 也加入掩码键集合；访问日志脱敏器能处理嵌套 JSON 与截断、表单编码的请求体；IM 适配器错误、Langfuse 查询串与初始化处理器不再回显密钥；IM 渠道的创建/更新/启停只返回不含凭据的摘要。 |
+| 日志脱敏与凭据回显 | 预签名 URL 的签名参数（`Signature`、`X-Amz-Signature`、`sig`）即使出现在 URL 值里、或以 JSON 转义形式出现（解码后会再次脱敏），以及腾讯 COS 的 `q-ak`/`q-signature`，也会在结构化日志中掩码；`Cookie` 也加入掩码键集合；访问日志脱敏器能处理嵌套 JSON 与截断、表单编码的请求体；IM 适配器错误、Langfuse 查询串与初始化处理器不再回显密钥；IM 渠道的创建/更新/启停只返回不含凭据的摘要。 |
 
 ### 构建、CI 与部署
 

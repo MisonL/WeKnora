@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	apprepo "github.com/Tencent/WeKnora/internal/application/repository"
+	"github.com/Tencent/WeKnora/internal/models/embedding"
 	"github.com/Tencent/WeKnora/internal/types"
 	"github.com/Tencent/WeKnora/internal/types/interfaces"
 	"github.com/stretchr/testify/assert"
@@ -38,19 +39,57 @@ func tombstoneCleanupKnowledge() *types.Knowledge {
 	}
 }
 
-// A knowledge base deleted after its document was tombstoned can no longer
-// resolve a vector store, and the KB delete task owns the engine cleanup for
-// it. Refusing to settle would leave the row billed and unpurgeable forever,
-// so a missing KB means "nothing addressable left to delete".
-func TestDeleteTombstoneVectors_SettlesWhenKnowledgeBaseIsGone(t *testing.T) {
+// A knowledge base deleted after its document was tombstoned no longer
+// resolves a vector store, and the KB delete task only lists live documents,
+// so the tombstoned row's vectors are not covered there. Cleanup must still
+// try the tenant's default engines before the refund is settled.
+func TestDeleteTombstoneVectors_DeletesThroughTenantEnginesWhenKBIsGone(t *testing.T) {
+	engine := &cleanupRecordingEngine{}
 	svc := &knowledgeService{
-		tenantRepo: &tombstoneTenantLookup{tenant: &types.Tenant{ID: 1}},
-		kbService:  &tombstoneKBLookup{err: apprepo.ErrKnowledgeBaseNotFound},
+		tenantRepo: &tombstoneTenantLookup{tenant: &types.Tenant{
+			ID: 1,
+			RetrieverEngines: types.RetrieverEngines{Engines: []types.RetrieverEngineParams{{
+				RetrieverType:       types.VectorRetrieverType,
+				RetrieverEngineType: types.PostgresRetrieverEngineType,
+			}}},
+		}},
+		kbService:      &tombstoneKBLookup{err: apprepo.ErrKnowledgeBaseNotFound},
+		modelService:   parentChildModelService{embedder: parentChildEmbedder{}},
+		retrieveEngine: parentChildRetrieveRegistry{engine: engine},
 	}
 
 	err := svc.DeleteTombstoneVectors(context.Background(), 1, tombstoneCleanupKnowledge())
 
 	require.NoError(t, err, "a missing knowledge base must not block the refund")
+	assert.Equal(t, 1, engine.byKnowledgeIDCalls,
+		"the tenant engines are the only address left for the tombstoned vectors")
+}
+
+// Without a resolvable embedding model the engine delete has no dimension to
+// address; settling anyway would refund bytes whose vectors remain.
+func TestDeleteTombstoneVectors_KeepsErrorWhenKBIsGoneAndModelUnavailable(t *testing.T) {
+	svc := &knowledgeService{
+		tenantRepo:     &tombstoneTenantLookup{tenant: &types.Tenant{ID: 1}},
+		kbService:      &tombstoneKBLookup{err: apprepo.ErrKnowledgeBaseNotFound},
+		modelService:   tombstoneFailingModelService{err: errors.New("model deleted")},
+		retrieveEngine: parentChildRetrieveRegistry{engine: &cleanupRecordingEngine{}},
+	}
+
+	err := svc.DeleteTombstoneVectors(context.Background(), 1, tombstoneCleanupKnowledge())
+
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "model deleted")
+}
+
+type tombstoneFailingModelService struct {
+	interfaces.ModelService
+	err error
+}
+
+func (m tombstoneFailingModelService) GetEmbeddingModel(
+	context.Context, string,
+) (embedding.Embedder, error) {
+	return nil, m.err
 }
 
 // Any other failure is transient or reportable; the ledger must stay billed
@@ -86,8 +125,16 @@ func (k *tombstoneTenantRecordingKB) GetKnowledgeBaseByID(
 func TestDeleteTombstoneVectors_SetsTenantIDForDownstreamLookup(t *testing.T) {
 	kb := &tombstoneTenantRecordingKB{}
 	svc := &knowledgeService{
-		tenantRepo: &tombstoneTenantLookup{tenant: &types.Tenant{ID: 1}},
-		kbService:  kb,
+		tenantRepo: &tombstoneTenantLookup{tenant: &types.Tenant{
+			ID: 1,
+			RetrieverEngines: types.RetrieverEngines{Engines: []types.RetrieverEngineParams{{
+				RetrieverType:       types.VectorRetrieverType,
+				RetrieverEngineType: types.PostgresRetrieverEngineType,
+			}}},
+		}},
+		kbService:      kb,
+		modelService:   parentChildModelService{embedder: parentChildEmbedder{}},
+		retrieveEngine: parentChildRetrieveRegistry{engine: &cleanupRecordingEngine{}},
 	}
 
 	err := svc.DeleteTombstoneVectors(context.Background(), 1, tombstoneCleanupKnowledge())

@@ -594,3 +594,18 @@ func TestSanitizeBodyMasksJSONEscapedPresignedURLSignatures(t *testing.T) {
 		t.Fatalf("sanitizeBody produced invalid JSON: %s", got)
 	}
 }
+
+// Tencent COS signs downloads with q-ak/q-signature, not the OSS/S3 names.
+// Without them a COS presigned URL in a logged body keeps a usable signature.
+func TestSanitizeBodyMasksCOSPresignedURLSignatures(t *testing.T) {
+	body := `{"url":"https://bucket-1250000000.cos.ap-shanghai.myqcloud.com/a.png?q-sign-algorithm=sha1&q-ak=AKIDSECRETID&q-sign-time=1;2&q-signature=SECRETCOS"}`
+	got := sanitizeBody(body)
+	for _, secret := range []string{"AKIDSECRETID", "SECRETCOS"} {
+		if strings.Contains(got, secret) {
+			t.Fatalf("COS credential %q leaked: %s", secret, got)
+		}
+	}
+	if !json.Valid([]byte(got)) {
+		t.Fatalf("sanitizeBody produced invalid JSON: %s", got)
+	}
+}

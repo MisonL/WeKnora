@@ -221,6 +221,10 @@ var presignedQueryFields = map[string]struct{}{
 	"x-amz-credential":     {},
 	"x-amz-security-token": {},
 	"x-cos-security-token": {},
+	// Tencent COS presigns with q-ak / q-signature instead of the OSS/S3
+	// names; the URL alone authorizes the download until it expires.
+	"q-ak":                 {},
+	"q-signature":          {},
 	"x-tos-signature":      {},
 	"x-tos-credential":     {},
 	"x-tos-security-token": {},
@@ -228,26 +232,34 @@ var presignedQueryFields = map[string]struct{}{
 
 // redactPresignedURL masks the signature parameters of one URL, leaving the
 // path (and other parameters) readable so the log still identifies the object.
+// The query is split by hand: COS signs with q-sign-time=1;2, and
+// url.ParseQuery rejects an unescaped semicolon, which would otherwise leave
+// the whole URL — signature included — untouched.
 func redactPresignedURL(rawURL string) string {
 	parsed, err := url.Parse(rawURL)
 	if err != nil || parsed.RawQuery == "" {
 		return rawURL
 	}
-	values, err := url.ParseQuery(parsed.RawQuery)
-	if err != nil {
-		return rawURL
-	}
+	parts := strings.Split(parsed.RawQuery, "&")
 	changed := false
-	for key := range values {
-		if _, ok := presignedQueryFields[strings.ToLower(key)]; ok {
-			values[key] = []string{"***"}
+	for i, part := range parts {
+		key, _, ok := strings.Cut(part, "=")
+		if !ok {
+			continue
+		}
+		name, unescapeErr := url.QueryUnescape(key)
+		if unescapeErr != nil {
+			name = key
+		}
+		if _, sensitive := presignedQueryFields[strings.ToLower(name)]; sensitive {
+			parts[i] = key + "=***"
 			changed = true
 		}
 	}
 	if !changed {
 		return rawURL
 	}
-	parsed.RawQuery = values.Encode()
+	parsed.RawQuery = strings.Join(parts, "&")
 	return parsed.String()
 }
 

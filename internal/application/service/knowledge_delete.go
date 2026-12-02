@@ -848,13 +848,34 @@ func (s *knowledgeService) DeleteTombstoneVectors(
 	ctx = context.WithValue(ctx, types.TenantIDContextKey, tenantID)
 	kb, err := knowledgeWriteKB(ctx, s.kbService, knowledge)
 	if err != nil {
-		// A knowledge base deleted after its document was tombstoned can no
-		// longer resolve a vector store, and its own delete task already owns
-		// the engine cleanup. Refusing here would block the refund (and the
-		// tombstone purge) forever, so there is nothing addressable left.
+		// A knowledge base deleted after its document was tombstoned no
+		// longer resolves a vector store. The KB delete task only lists live
+		// documents, so it does not cover a tombstoned row: try the tenant's
+		// default engines before the refund may settle, or the bytes would be
+		// refunded while their vectors stay behind.
 		if errors.Is(err, apprepo.ErrKnowledgeBaseNotFound) {
+			if s.modelService == nil || s.retrieveEngine == nil {
+				return fmt.Errorf("knowledge base %s is gone and vector cleanup is unavailable for %s",
+					knowledge.KnowledgeBaseID, knowledge.ID)
+			}
+			model, modelErr := s.modelService.GetEmbeddingModel(ctx, knowledge.EmbeddingModelID)
+			if modelErr != nil {
+				return fmt.Errorf("load embedding model %s for tombstone %s whose knowledge base is gone: %w",
+					knowledge.EmbeddingModelID, knowledge.ID, modelErr)
+			}
+			engine, engineErr := retriever.CreateRetrieveEngineFromPayload(
+				ctx, s.retrieveEngine, s.ownership, tenantID, tenant.GetEffectiveEngines(), nil)
+			if engineErr != nil {
+				return fmt.Errorf("resolve tenant engines for tombstone %s: %w", knowledge.ID, engineErr)
+			}
+			if delErr := engine.DeleteByKnowledgeIDList(
+				ctx, []string{knowledge.ID}, model.GetDimensions(), knowledge.Type,
+			); delErr != nil {
+				return fmt.Errorf("delete vectors for tombstone %s through tenant engines: %w",
+					knowledge.ID, delErr)
+			}
 			logger.Warnf(ctx,
-				"[Tombstone] knowledge base %s is gone; skipping vector retry for %s",
+				"[Tombstone] knowledge base %s is gone; deleted vectors through tenant engines for %s",
 				knowledge.KnowledgeBaseID, knowledge.ID)
 			return nil
 		}

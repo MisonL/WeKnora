@@ -739,10 +739,15 @@ func (s *knowledgeService) processChunks(ctx context.Context,
 
 	// 若重解析前使用了不同的 Embedding 模型（或知识库后来关闭了向量索引），一并清理旧维度索引
 	var vectorCleanupErr error
+	purgeSafe := true
 	if hadPreviousContent && previousEmbeddingModelID != "" &&
 		(embeddingModel == nil || previousEmbeddingModelID != kb.EmbeddingModelID) &&
 		s.modelService != nil && retrieveEngine != nil {
 		if prevModel, modelErr := s.modelService.GetEmbeddingModel(ctx, previousEmbeddingModelID); modelErr != nil {
+			// Without the old model's dimensions its vectors cannot be
+			// addressed. Keep the soft-deleted rows so a later run can still
+			// delete them; purging now would orphan those vectors.
+			purgeSafe = false
 			logger.Warnf(ctx, "Failed to resolve previous embedding model %s during index swap: %v", previousEmbeddingModelID, modelErr)
 		} else if prevModel != nil && (embeddingModel == nil || prevModel.GetDimensions() != embeddingModel.GetDimensions()) {
 			if delErr := deleteVectors(retrieveEngine, prevModel.GetDimensions()); delErr != nil {
@@ -1147,7 +1152,7 @@ func (s *knowledgeService) processChunks(ctx context.Context,
 	// old soft-deleted rows. Keep this optional at the interface boundary so
 	// existing non-SQL repositories and narrow test doubles retain their
 	// lifecycle behavior; the concrete SQL chunk repository implements it.
-	if purger, ok := s.chunkRepo.(supersededChunkPurger); ok {
+	if purger, ok := s.chunkRepo.(supersededChunkPurger); ok && purgeSafe {
 		purged, purgeErr := purger.PurgeSupersededChunksByKnowledgeID(ctx, knowledge.TenantID, knowledge.ID)
 		if purgeErr != nil {
 			logger.Warnf(ctx, "Failed to purge superseded chunks for knowledge %s: %v", knowledge.ID, purgeErr)
