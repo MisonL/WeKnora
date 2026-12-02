@@ -570,3 +570,27 @@ func TestSanitizeBodyMasksPresignedURLSignatures(t *testing.T) {
 		t.Fatalf("sanitizeBody produced invalid JSON: %s", got)
 	}
 }
+
+// encoding/json marshals "&" inside strings as the six-character escape
+// backslash-u-0026, so a presigned URL in a logged JSON body carries a
+// backslash where the raw-text URL matcher stops. The signature sits after the
+// escape and must still be masked; redacting only the raw text misses it.
+func TestSanitizeBodyMasksJSONEscapedPresignedURLSignatures(t *testing.T) {
+	esc := "\\u0026"
+	body := `{"url":"https://bucket.oss-cn-hangzhou.aliyuncs.com/a.png?Expires=1` + esc +
+		`OSSAccessKeyId=LTAIxxxx` + esc + `Signature=SECRETSIG",` +
+		`"visible":"kept"}`
+	got := sanitizeBody(body)
+	t.Logf("sanitized: %s", got)
+	for _, secret := range []string{"SECRETSIG", "LTAIxxxx"} {
+		if strings.Contains(got, secret) {
+			t.Fatalf("presigned credential %q leaked through the JSON escape: %s", secret, got)
+		}
+	}
+	if !strings.Contains(got, "kept") {
+		t.Fatalf("non-secret field was removed: %s", got)
+	}
+	if !json.Valid([]byte(got)) {
+		t.Fatalf("sanitizeBody produced invalid JSON: %s", got)
+	}
+}

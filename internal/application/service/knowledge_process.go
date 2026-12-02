@@ -701,11 +701,14 @@ func (s *knowledgeService) processChunks(ctx context.Context,
 	if cleaner, ok := s.chunkRepo.(attemptFencedChunkCleaner); ok && attempt > 0 {
 		ids, listErr := cleaner.ListChunkIDsByKnowledgeID(ctx, knowledge.TenantID, knowledge.ID)
 		if listErr != nil {
-			logger.Warnf(ctx, "Failed to list existing chunk ids for knowledge %s: %v", knowledge.ID, listErr)
-		} else {
-			staleChunkIDs = ids
-			vectorIDsKnown = true
+			// Falling back to a knowledge-wide delete would also remove the
+			// vectors of a newer attempt that indexed after the fenced chunk
+			// delete committed. Fail instead: asynq retries this idempotent
+			// run and takes a fresh snapshot.
+			return fmt.Errorf("list existing chunk ids for knowledge %s: %w", knowledge.ID, listErr)
 		}
+		staleChunkIDs = ids
+		vectorIDsKnown = true
 		deleted, delErr := cleaner.DeleteChunksByKnowledgeIDIfAttemptCurrent(
 			ctx, knowledge.TenantID, knowledge.ID, attempt)
 		if delErr != nil {
@@ -735,6 +738,7 @@ func (s *knowledgeService) processChunks(ctx context.Context,
 	}
 
 	// 若重解析前使用了不同的 Embedding 模型（或知识库后来关闭了向量索引），一并清理旧维度索引
+	var vectorCleanupErr error
 	if hadPreviousContent && previousEmbeddingModelID != "" &&
 		(embeddingModel == nil || previousEmbeddingModelID != kb.EmbeddingModelID) &&
 		s.modelService != nil && retrieveEngine != nil {
@@ -742,6 +746,7 @@ func (s *knowledgeService) processChunks(ctx context.Context,
 			logger.Warnf(ctx, "Failed to resolve previous embedding model %s during index swap: %v", previousEmbeddingModelID, modelErr)
 		} else if prevModel != nil && (embeddingModel == nil || prevModel.GetDimensions() != embeddingModel.GetDimensions()) {
 			if delErr := deleteVectors(retrieveEngine, prevModel.GetDimensions()); delErr != nil {
+				vectorCleanupErr = fmt.Errorf("delete previous embedding model index data: %w", delErr)
 				logger.Warnf(ctx, "Failed to delete previous embedding model index data for %s: %v", knowledge.ID, delErr)
 			}
 		}
@@ -750,11 +755,18 @@ func (s *knowledgeService) processChunks(ctx context.Context,
 	// 删除旧的索引数据 — only when vector/keyword indexing is enabled
 	if embeddingModel != nil {
 		if err := deleteVectors(retrieveEngine, embeddingModel.GetDimensions()); err != nil {
+			vectorCleanupErr = fmt.Errorf("delete existing index data: %w", err)
 			logger.Warnf(ctx, "Failed to delete existing index data (may not exist): %v", err)
-			// 不返回错误，继续处理（可能没有旧数据）
-		} else {
+		} else if vectorCleanupErr == nil {
 			logger.Infof(ctx, "Successfully deleted existing index data for knowledge: %s", knowledge.ID)
 		}
+	}
+	// Continuing would write new chunks on top of the old state and, at
+	// completion, purge the soft-deleted rows that still address the vectors
+	// we failed to delete. Failing the task retries the idempotent parse while
+	// the snapshot ids are still resolvable.
+	if vectorCleanupErr != nil {
+		return vectorCleanupErr
 	}
 
 	// 删除知识图谱数据（如果存在）

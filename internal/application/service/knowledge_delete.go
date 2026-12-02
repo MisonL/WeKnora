@@ -842,6 +842,10 @@ func (s *knowledgeService) DeleteTombstoneVectors(
 		return fmt.Errorf("tenant %d not found", tenantID)
 	}
 	ctx = context.WithValue(ctx, types.TenantInfoContextKey, tenant)
+	// Downstream lookups (GetEmbeddingModel -> GetModelByID) read the tenant id
+	// from the context and panic when it is missing; housekeeping calls this
+	// from context.Background(), so the info-only key is not enough.
+	ctx = context.WithValue(ctx, types.TenantIDContextKey, tenantID)
 	kb, err := knowledgeWriteKB(ctx, s.kbService, knowledge)
 	if err != nil {
 		// A knowledge base deleted after its document was tombstoned can no

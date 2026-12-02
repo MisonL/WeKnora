@@ -23,7 +23,7 @@ const compiled = ts.transpileModule(script, {
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
 }).outputText
 
-function fixture() {
+function fixture(overrides: Record<string, any> = {}) {
   const calls = { list: 0, tags: 0, success: 0 }
   // The component imports many API helpers; only the ones this test drives
   // need behavior, and the rest must still be callable.
@@ -34,6 +34,7 @@ function fixture() {
     listFAQEntries: async () => { calls.list++; return { data: { data: [], total: 0 } } },
     listKnowledgeTags: async () => { calls.tags++; return { data: { data: [], total: 0 } } },
     upsertFAQEntries: async () => ({ data: { task_id: 'unused' } }),
+    ...overrides,
   } as Record<string, any>, {
     get: (target, key) => target[key as string] ?? (async () => ({ data: { items: [], list: [], total: 0 } })),
   })
@@ -92,7 +93,7 @@ function fixture() {
     inFlight: { value: false },
     lastProcessed: { value: 0 },
   })
-  return { vm, bindings, calls, tick, close: () => app.unmount() }
+  return { vm, bindings, calls, storage, tick, close: () => app.unmount() }
 }
 
 // A second import into the same knowledge base starts a NEW run; its terminal
@@ -126,6 +127,27 @@ test('repeating the same run does not re-apply its success', async () => {
     assert.equal(f.calls.success, 1, 'the first application notifies once')
     await f.tick('task-1')
     assert.equal(f.calls.success, 1, 'the same run must only notify once')
+  } finally {
+    f.close()
+  }
+})
+// A refresh awaited during an import can resume after the user switches
+// knowledge bases. The slow response must not attach the old base's task to
+// the new base, overwrite its saved task, or stop the new base's poller.
+test('a restore resolving after a knowledge-base switch must not touch the new base', async () => {
+  let resolveProgress: (value: any) => void = () => {}
+  const progress = new Promise((resolve) => { resolveProgress = resolve })
+  const f = fixture({ getFAQImportProgress: () => progress })
+  try {
+    f.storage.set('faq_import_task_faq-kb', 'old-task')
+    const restore = f.bindings.restoreImportTask()
+    // The kbId watcher stops the previous base's poll before loading the new one.
+    f.bindings.stopPolling()
+    resolveProgress({ data: { status: 'running', progress: 0, total: 10, processed: 0 } })
+    await restore
+    assert.equal(f.bindings.importState.taskId, null, 'a stale restore must not attach the old task')
+    assert.equal(f.storage.get('faq_import_task_faq-kb'), 'old-task',
+      'the original base must keep its saved task')
   } finally {
     f.close()
   }

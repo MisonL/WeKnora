@@ -403,6 +403,11 @@ func redactJSONValue(value any, extra map[string]struct{}) any {
 			typed[i] = redactJSONValue(typed[i], extra)
 		}
 		return typed
+	case string:
+		// Decoded strings hold the real "&"; the pre-decode pass cannot see
+		// past the escape encoding/json writes, so signed URLs inside
+		// JSON bodies are only reachable here.
+		return presignedURLRegex.ReplaceAllStringFunc(typed, redactPresignedURL)
 	default:
 		return value
 	}

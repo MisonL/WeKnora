@@ -6,11 +6,7 @@ All notable changes to this project will be documented in this file.
 
 ### Known Issues
 
-- **Tombstone refund retry panics without a tenant in context.** Housekeeping runs the unreclaimed-refund retry from `context.Background()`, and `DeleteTombstoneVectors` sets `TenantInfoContextKey` but not `TenantIDContextKey`; `GetModelByID` then calls `MustTenantIDFromContext`, which panics for any soft-deleted document with `storage_size > 0` and an embedding model. Until this is fixed, do not enable `WEKNORA_TOMBSTONE_RETENTION_DAYS`; the failure is recovered per sweep but repeats every five minutes and blocks both the refund and the purge.
-- **Reparse can fall back to a knowledge-wide vector delete.** The fenced chunk delete protects the old rows, but when the chunk-id snapshot query fails (`ListChunkIDsByKnowledgeID`), the subsequent cleanup calls `DeleteByKnowledgeIDList` instead of deleting by snapshot ids. A newer attempt that indexed between the fenced delete commit and this call can therefore lose its vectors.
-- **A failed old-vector delete leaves unaddressable orphan vectors.** `deleteVectors` failures during reparse are logged and parsing continues; the superseded chunk rows are purged at completion, so a transient engine error leaves vectors that can no longer be addressed by chunk id.
-- **Log redaction can miss JSON-escaped presigned URLs.** Redaction matches the request URL before JSON decoding and its pattern excludes backslashes, while Gin marshals `&` as `&`; a signed URL carried inside a JSON response body can reach the log with its signature intact.
-- **The FAQ editor can attach an old import task to another knowledge base.** A refresh awaited during an import can resume after the user switches knowledge bases, store the old task id on the new base and stop the new poller.
+- **A bare-bones `{{web_search_status}}` prompt template misreports web search.** The per-agent system prompt template cannot see the runtime tool list; it renders `Disabled` unless the template names the tool itself. The built-in prompt and the grounding section read the tools actually registered for the turn, so this only affects deployments that replaced the base template wholesale.
 
 ### Improvements
 
@@ -40,6 +36,12 @@ All notable changes to this project will be documented in this file.
 - **Upgrade all services before relying on the widened header encryption** — MCP and model custom headers named `*access-key`, `*private-key`, `*password`, `*passphrase`, `*credential`, `Set-Cookie` and `*session` are now encrypted at rest. A process built before this version does not recognise those names on load: it keeps the ciphertext as-is and, where its client does not drop `enc:v1:` values, would send the ciphertext as the header. Upgrade every replica before writing such headers, and after a rollback re-save those headers so they are written under the older rule set (legacy plaintext rows still load everywhere).
 
 ### Bug Fixes
+
+- **Tombstone refund retries see their tenant** — the housekeeping refund retry runs from a background context, and the vector/model cleanup read the tenant from context and panicked when it was missing (`MustTenantIDFromContext`). The cleanup now sets the tenant id alongside the tenant info, so a soft-deleted document is refunded and purged instead of failing every sweep. `WEKNORA_TOMBSTONE_RETENTION_DAYS` can be enabled again; it stays off in deployments that disabled it as a workaround until this build is rolled out.
+- **A reparse never falls back to a knowledge-wide vector delete** — when the chunk-id snapshot query failed, the cleanup deleted every vector of the document, including vectors a newer attempt had just written. The parse now fails and is retried (idempotent) so it can take a fresh snapshot, instead of guessing.
+- **A failed old-vector delete keeps the old chunk rows** — a transient engine error during reparse cleanup used to be logged while parsing continued, and completion then purged the soft-deleted rows, leaving vectors nobody could address again. The deletion error now fails the task; the old rows stay until their vectors are gone, and the retried parse resumes from the same state.
+- **Log redaction sees presigned URLs written as JSON escapes** — `encoding/json` writes `&` inside strings as the six-character escape, and the URL matcher stopped at the backslash, so a signed URL in a logged JSON body kept its signature. Strings are now redacted again after decoding.
+- **The FAQ editor cannot attach an old import to another knowledge base** — a restore awaited across a knowledge-base switch could store the previous base's task on the new base and stop its poller; a restore now applies nothing once the switch has invalidated it, so the previous base keeps its saved task and its progress resumes when the user switches back.
 
 - **IM deduplication is scoped to its channel** — the dedup key was the platform message id alone, but Telegram numbers messages per chat, so two channels receiving "1" within the dedup window lost the second conversation's first message. The key now carries the channel id in Redis and in the single-instance map.
 

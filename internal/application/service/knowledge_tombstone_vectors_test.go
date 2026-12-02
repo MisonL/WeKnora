@@ -66,3 +66,33 @@ func TestDeleteTombstoneVectors_KeepsErrorOnTenantLookupFailure(t *testing.T) {
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "connection reset")
 }
+
+// tombstoneTenantRecordingKB records whether the tenant id was present on the
+// context the vector/model lookup will receive. GetEmbeddingModel reaches
+// MustTenantIDFromContext, so a missing key is a panic in production.
+type tombstoneTenantRecordingKB struct {
+	interfaces.KnowledgeBaseService
+	tenantID uint64
+	found    bool
+}
+
+func (k *tombstoneTenantRecordingKB) GetKnowledgeBaseByID(
+	ctx context.Context, _ string,
+) (*types.KnowledgeBase, error) {
+	k.tenantID, k.found = types.TenantIDFromContext(ctx)
+	return nil, apprepo.ErrKnowledgeBaseNotFound
+}
+
+func TestDeleteTombstoneVectors_SetsTenantIDForDownstreamLookup(t *testing.T) {
+	kb := &tombstoneTenantRecordingKB{}
+	svc := &knowledgeService{
+		tenantRepo: &tombstoneTenantLookup{tenant: &types.Tenant{ID: 1}},
+		kbService:  kb,
+	}
+
+	err := svc.DeleteTombstoneVectors(context.Background(), 1, tombstoneCleanupKnowledge())
+
+	require.NoError(t, err)
+	require.True(t, kb.found, "downstream model lookup calls MustTenantIDFromContext and panics without it")
+	assert.Equal(t, uint64(1), kb.tenantID)
+}

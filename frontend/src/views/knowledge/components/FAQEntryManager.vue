@@ -2383,6 +2383,7 @@ const stopPolling = () => {
   // Invalidate an in-flight tick so a late response cannot act after the poll
   // was stopped (or after the component switched to another knowledge base).
   pollGeneration++
+  restoreEpoch++
   if (importState.pollingInterval) {
     clearInterval(importState.pollingInterval)
     importState.pollingInterval = null
@@ -2565,15 +2566,23 @@ const clearTaskIdFromStorage = () => {
 // tick deterministically (timers never fire in the compiled test harness).
 const exportStateForTest = () => ({ importState, pollGeneration, pollLifetime })
 
+// restoreEpoch is bumped by every stopPolling (knowledge-base switch, unmount).
+// A restore awaited across one of those must apply nothing afterwards: its
+// task belongs to the base that was switched away from, and writing it into
+// the shared import state would attach the old import to the new base.
+let restoreEpoch = 0
+
 const restoreImportTask = async () => {
   if (!props.kbId) return
 
   const savedTaskId = getTaskIdFromStorage()
   if (!savedTaskId) return
+  const epoch = restoreEpoch
 
   try {
     // 查询Redis中的进度状态
     const res: any = await getFAQImportProgress(savedTaskId)
+    if (epoch !== restoreEpoch) return
     const progressData = res?.data
 
     if (progressData) {
@@ -2612,6 +2621,7 @@ const restoreImportTask = async () => {
       clearTaskIdFromStorage()
     }
   } catch (error: any) {
+    if (epoch !== restoreEpoch) return
     console.error('Failed to restore import task:', error)
     // 如果任务不存在或已过期，清除存储
     // request.ts rejects with a plain {status, message, ...} object; keep the
