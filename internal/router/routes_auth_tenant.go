@@ -270,10 +270,10 @@ func RegisterAuthRoutes(r *gin.RouterGroup, handler *handler.AuthHandler, g *rba
 // Reads (GetSystemInfo / ListParserEngines / GetStorageEngineStatus)
 // are gated to Viewer+ — any tenant member can see "is the parser
 // reachable". The /*-check endpoints actively probe remote services with
-// tenant credentials and could trigger network fanout, so they're Admin+.
-//
-// /docreader/reconnect is deliberately NOT here: it repoints the
-// process-wide DocReader instance, so it lives in RegisterSystemAdminRoutes.
+// tenant credentials without mutating process-global state, so they're
+// Admin+. ReconnectDocReader mutates the process-wide DocumentReader
+// singleton shared by all tenants, so it is restricted to SystemAdmin
+// JWT sessions and undeclared for API keys (default-deny).
 func RegisterSystemRoutes(
 	r *gin.RouterGroup,
 	handler *handler.SystemHandler,
@@ -282,6 +282,12 @@ func RegisterSystemRoutes(
 	// JWT-only: this pops a native dialog on the Lite machine. API keys must
 	// not trigger it. Undeclared for the API-key gate, so keys are denied.
 	r.POST("/system/host-project-dir", g.Viewer(), handler.PickHostProjectDir)
+
+	// Process-global DocReader singleton mutation: restricted to SystemAdmin
+	// JWT sessions. Registered outside systemRoutes so API keys (including
+	// tenant full-access, manage_vector_stores, and platform keys) remain
+	// default-denied.
+	r.POST("/system/docreader/reconnect", g.SystemAdmin(), handler.ReconnectDocReader)
 
 	systemRoutes := g.apiKeyGroup(r.Group("/system"), apiKeyManageVectorStores(apiKeyFullAccess()))
 	{
@@ -403,10 +409,4 @@ func RegisterSystemAdminRoutes(
 				apiKeyPlatform(types.APIKeyCapabilitySystemAuditRead), auditLogHandler.ListSystemAuditLog)
 		}
 	}
-
-	// DocReader reconnection swaps the process-wide parser endpoint, so it is
-	// platform infrastructure, not a workspace setting: every tenant's parsing
-	// traffic (file bytes and parser credentials included) follows the new
-	// address. It lives under the /system path but is guarded by SystemAdmin.
-	r.POST("/system/docreader/reconnect", g.SystemAdmin(), handler.ReconnectDocReader)
 }
