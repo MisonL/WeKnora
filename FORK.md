@@ -22,7 +22,7 @@ git branch -d nora/<topic>
 
 **`main` 的职责**：上游的镜像 + 已合入的 fork 结果。`main` 上不留半成品，工作树保持干净——否则 `git merge --ff-only upstream/main` 会被未提交改动挡住。
 
-**发布锚点是 tag，不是分支**：`v<上游版本>-oss-sts-r<序号>`（git tag 与镜像 tag 同名），当前 `v0.9.1-oss-sts-r30`；r9 及以前用过 `nora-v0.9.0-rN`。tag 必须推到 `origin`。任何时候都能用 `git diff v0.9.1-oss-sts-r30..main` 看"当前发布包含什么、本地多出什么"。
+**发布锚点是 tag，不是分支**：`v<上游版本>-oss-sts-r<序号>`（git tag 与镜像 tag 同名），当前 `v0.9.1-oss-sts-r31`；r9 及以前用过 `nora-v0.9.0-rN`。tag 必须推到 `origin`。任何时候都能用 `git diff v0.9.1-oss-sts-r31..main` 看"当前发布包含什么、本地多出什么"。
 
 不再保留 `backup/*` 分支：打 tag 即可，分支是多余额外的引用，容易和 tag 重复。
 
@@ -90,7 +90,7 @@ git config merge.conflictstyle zdiff3  # 冲突块带公共祖先，便于分辨
 
 ## 四、发布流程
 
-镜像 `weknora-app:v0.9.1-oss-sts-rN`。compose 里统一写 `${NORA_IMAGE_TAG:-v0.9.1-oss-sts-r30}`，发新版只需在部署根目录的 `.env` 设 `NORA_IMAGE_TAG`，不改 compose。
+镜像 `weknora-app:v0.9.1-oss-sts-rN`。compose 里统一写 `${NORA_IMAGE_TAG:-v0.9.1-oss-sts-r31}`，发新版只需在部署根目录的 `.env` 设 `NORA_IMAGE_TAG`，不改 compose。
 
 **构建源直连可能被 DNS 劫持**（解析进 `198.18.0.0/15`，被 SSRF 守卫拒绝），此时构建要走本机代理（构建参数如 `HTTPS_PROXY=http://host.docker.internal:7890`）。这是构建机网络的特性，不是代码要求。
 
@@ -167,5 +167,6 @@ git worktree remove --force /tmp/nora-baseline
 - 2026-11-10：确立独立分叉；`nora/sts` rebase 到 `upstream/main`（`cbdcebabf`），以 `--no-ff` 合入 `main`（merge commit `63b97d65c`）。
 - 2026-11-12：移除 linked worktree `WeKnora-sts`（它与 `main` 同点，无独有工作）；删除 `backup/main-20261110`（已被 `main` 完全包含）和 `backup/nora-sts-20261110`（与 tag `nora-v0.9.0-r9` 同一提交）；自有历史由 26 个提交压缩为 12 个，改动规模 138 个文件、+7531/−650（相对 `upstream/main`）。
 - 2026-12-01：发布 r30（`v0.9.1-oss-sts-r30`），汇总 r25–r29 四轮审查修复、上传准入与解析预算、迁移门禁、解析尝试栅栏与墓碑退款重试。
+- 2026-12-02：发布 r31（`v0.9.1-oss-sts-r31`），修复 r30 评审的 4 项 P1 与 1 项 P2：墓碑退款重试补齐租户上下文、重解析快照与向量删除失败改为重试而不误删、日志脱敏覆盖 JSON 转义后的预签名链接、FAQ 编辑器切库串任务；同时带上企微同 Bot 重连适配。生产恢复墓碑保留 7 天。
 
 相关：[[nora-r9-pr5223-released]]、[[weknora-partial-update-field-wipe]]、[[nora-fork-independent-development]]、[[nora-worktree-and-recovery]]
