@@ -5,6 +5,36 @@ import (
 	"time"
 )
 
+// TestConnectionWasEstablished pins the shared-bot reconnect policy: a
+// connection that authenticated and stayed up counts as established, so a
+// later drop (for example another client taking the bot over) retries from
+// the base delay instead of growing the exponential backoff. Without this,
+// alternating clients make consecutive drops shorter than the 30s max-delay
+// window and the delay climbs to 30s, widening the window in which messages
+// go unanswered.
+func TestConnectionWasEstablished(t *testing.T) {
+	tests := []struct {
+		name   string
+		uptime time.Duration
+		want   bool
+	}{
+		{"dropped immediately", 0, false},
+		{"dropped before the stable window", defaultReconnectStableAfter - time.Millisecond, false},
+		{"dropped right at the stable window", defaultReconnectStableAfter, true},
+		{"dropped after a long session", 20 * time.Minute, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := connectionWasEstablished(tt.uptime); got != tt.want {
+				t.Errorf("connectionWasEstablished(%v) = %v, want %v", tt.uptime, got, tt.want)
+			}
+		})
+	}
+	if defaultReconnectStableAfter <= 0 || defaultReconnectStableAfter >= defaultReconnectMaxDelay {
+		t.Fatalf("defaultReconnectStableAfter = %v, want a positive value below the max delay", defaultReconnectStableAfter)
+	}
+}
+
 // TestReconnectDelayOverflow guards against the bug where large attempt
 // counters produced a negative time.Duration, bypassing the max-delay
 // cap and causing a busy reconnect loop (e.g. "reconnecting in -1s").

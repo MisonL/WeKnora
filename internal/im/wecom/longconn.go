@@ -40,6 +40,15 @@ const (
 	defaultReconnectMaxDelay    = 30 * time.Second
 	defaultMaxReconnectAttempts = -1 // infinite
 
+	// defaultReconnectStableAfter is how long a connection must have stayed up
+	// before a drop is treated as transient rather than a failing dial. It is
+	// deliberately below defaultReconnectMaxDelay: two long-connection clients
+	// cannot share one bot, so when another client (for example a CLI) takes
+	// the bot over, every drop follows a successful run. Resetting the backoff
+	// then keeps the next retry at the base delay instead of climbing to 30s,
+	// which would widen the window in which messages go unanswered.
+	defaultReconnectStableAfter = 5 * time.Second
+
 	// readTimeout is how long the receive loop waits for any message (including
 	// heartbeat pong) before treating the connection as dead. Set to 3× heartbeat
 	// interval so a single missed pong does not cause a spurious reconnect.
@@ -193,9 +202,10 @@ func (c *LongConnClient) Start(ctx context.Context) error {
 			return ctx.Err()
 		}
 
-		// If the connection was up for longer than the max backoff window,
-		// the disconnect is likely transient — reset so we retry quickly.
-		if time.Since(connectedAt) > defaultReconnectMaxDelay {
+		// If the connection was up for the stable window, the disconnect is
+		// likely transient (network blip or another client taking the bot
+		// over) — reset so we retry from the base delay.
+		if connectionWasEstablished(time.Since(connectedAt)) {
 			attempts = 0
 		}
 
@@ -826,8 +836,15 @@ func (c *LongConnClient) writeJSON(v interface{}) error {
 	return c.conn.WriteJSON(v)
 }
 
-func reconnectDelay(attempt int) time.Duration {
-	if attempt < 1 {
+// connectionWasEstablished reports whether a connection that just dropped
+// had stayed up long enough to count as established. A drop after an
+// established run is retried from the base delay; only repeated failures
+// without a stable connection grow the exponential backoff.
+func connectionWasEstablished(uptime time.Duration) bool {
+	return uptime >= defaultReconnectStableAfter
+}
+
+func reconnectDelay(attempt int) time.Duration {	if attempt < 1 {
 		return defaultReconnectBaseDelay
 	}
 	// Cap the exponent to avoid int64 overflow: base (1e9 ns) * 2^shift
