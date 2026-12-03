@@ -105,15 +105,16 @@ func setupEmbedVisitorE2E(t *testing.T) (
 	mcpServiceID = "mcp-orders-oauth"
 
 	ch = &types.EmbedChannel{
-		ID:                 channelID,
-		TenantID:           tenantID,
-		AgentID:            agentID,
-		Name:               "Order Portal",
-		Enabled:            true,
-		PublishToken:       publishTok,
-		AllowedOrigins:     types.JSON(`["` + origin + `"]`),
-		RateLimitPerMinute: 120,
-		RateLimitPerDay:    10000,
+		ID:                   channelID,
+		TenantID:             tenantID,
+		AgentID:              agentID,
+		Name:                 "Order Portal",
+		Enabled:              true,
+		PublishToken:         publishTok,
+		VisitorBindingSecret: "evs_e2e_test_secret",
+		AllowedOrigins:       types.JSON(`["` + origin + `"]`),
+		RateLimitPerMinute:   120,
+		RateLimitPerDay:      10000,
 	}
 	require.NoError(t, db.Create(ch).Error)
 
@@ -203,6 +204,19 @@ func TestEmbedHostBoundVisitorIsolationAndRecovery(t *testing.T) {
 		}
 		if visitorHeader != "" {
 			req.Header.Set(types.EmbedVisitorHeader, visitorHeader)
+		}
+		visitorID := visitorHeader
+		if body != "" {
+			var bodyVisitor struct {
+				VisitorID string `json:"visitor_id"`
+			}
+			if err := json.Unmarshal([]byte(body), &bodyVisitor); err == nil && strings.TrimSpace(bodyVisitor.VisitorID) != "" {
+				visitorID = strings.TrimSpace(bodyVisitor.VisitorID)
+			}
+		}
+		if visitorID != "" {
+			req.Header.Set("X-Embed-Visitor-Signature",
+				service.EmbedVisitorBindingSignature(ch.VisitorBindingSecret, visitorID))
 		}
 		w := httptest.NewRecorder()
 		r.ServeHTTP(w, req)

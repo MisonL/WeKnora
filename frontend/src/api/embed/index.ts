@@ -22,6 +22,8 @@ export interface EmbedChannel {
   webhook_url?: string
   has_webhook_secret?: boolean
   publish_token?: string
+  has_visitor_binding_secret?: boolean
+  visitor_binding_secret?: string
   created_at: string
   updated_at: string
 }
@@ -194,6 +196,13 @@ export async function deleteEmbedChannel(channelId: string) {
 
 export async function rotateEmbedToken(channelId: string) {
   return post<{ success: boolean; data: EmbedChannel }>(`/api/v1/embed-channels/${channelId}/rotate-token`, {})
+}
+
+export async function rotateEmbedVisitorSecret(channelId: string) {
+  return post<{ success: boolean; data: { visitor_binding_secret: string } }>(
+    `/api/v1/embed-channels/${channelId}/rotate-visitor-secret`,
+    {},
+  )
 }
 
 /** Short-lived session token for management UI preview (JWT auth, no publish token needed). */
@@ -707,17 +716,25 @@ export function buildSecureServerNodeExample(channelId: string, opts?: { baseUrl
   return [
     `// Node/Express — keep WEKNORA_PUBLISH_TOKEN only on the server (env var).`,
     `// Use your own auth middleware (requireAuth) to authenticate the request first.`,
+    `const crypto = require('crypto')`,
     `app.get('/weknora/embed-token', requireAuth, async (req, res) => {`,
     `  // Derive a channel-unique ID (e.g. "<host_tenant_id>:<host_user_id>"); fail closed if unauthenticated.`,
     `  const visitorId = req.user?.tenantId ? \`\${req.user.tenantId}:\${req.user.id}\` : req.user?.id`,
     `  if (!visitorId) {`,
     `    return res.status(401).json({ error: 'unauthorized' })`,
     `  }`,
+    `  // The exchange only trusts a visitor id signed with the channel's`,
+    `  // server-side binding secret (never sent to the browser).`,
+    `  const visitorSignature = crypto`,
+    `    .createHmac('sha256', process.env.WEKNORA_VISITOR_BINDING_SECRET)`,
+    `    .update(String(visitorId))`,
+    `    .digest('hex')`,
     `  const r = await fetch('${exchangeUrl}', {`,
     `    method: 'POST',`,
     `    headers: {`,
     `      Authorization: 'Embed ' + process.env.WEKNORA_PUBLISH_TOKEN,`,
     `      'Content-Type': 'application/json',`,
+    `      'X-Embed-Visitor-Signature': visitorSignature,`,
     `      Origin: 'https://your-site.example.com', // must match channel allowed_origins`,
     `    },`,
     `    body: JSON.stringify({ visitor_id: String(visitorId) }),`,
@@ -743,9 +760,13 @@ export function buildSecureServerGoExample(channelId: string, opts?: { baseUrl?:
     `    return`,
     `  }`,
     `  payload, _ := json.Marshal(map[string]string{"visitor_id": visitorID})`,
+    `  mac := hmac.New(sha256.New, []byte(os.Getenv("WEKNORA_VISITOR_BINDING_SECRET")))`,
+    `  mac.Write([]byte(visitorID))`,
+    `  visitorSignature := hex.EncodeToString(mac.Sum(nil))`,
     `  req, _ := http.NewRequest(http.MethodPost, "${exchangeUrl}", bytes.NewReader(payload))`,
     `  req.Header.Set("Authorization", "Embed "+os.Getenv("WEKNORA_PUBLISH_TOKEN"))`,
     `  req.Header.Set("Content-Type", "application/json")`,
+    `  req.Header.Set("X-Embed-Visitor-Signature", visitorSignature)`,
     `  req.Header.Set("Origin", "https://your-site.example.com") // must match channel allowed_origins`,
     `  resp, err := http.DefaultClient.Do(req)`,
     `  if err != nil || resp.StatusCode >= 300 {`,

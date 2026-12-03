@@ -4727,6 +4727,41 @@
                 "x-agent-hint": "Test a saved data source using its stored credentials; no credentials are accepted or returned."
             }
         },
+        "/embed-channels/{channel_id}/rotate-visitor-secret": {
+            "post": {
+                "description": "生成新的服务端访客绑定密钥；宿主后端用它计算 X-Embed-Visitor-Signature。旧密钥立即失效。",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "嵌入渠道"
+                ],
+                "summary": "轮换访客绑定密钥",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "渠道 ID",
+                        "name": "channel_id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": true
+                        }
+                    }
+                },
+                "security": [
+                    {
+                        "Bearer": []
+                    }
+                ]
+            }
+        },
         "/evaluation/": {
             "get": {
                 "description": "根据任务ID获取评估结果",

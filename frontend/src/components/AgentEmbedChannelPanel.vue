@@ -382,6 +382,40 @@
             </p>
           </div>
 
+          <div v-if="drawerChannel" class="deploy-block">
+            <h5 class="deploy-block__title">{{ $t('embedPublish.visitorBindingSecret') }}</h5>
+            <p class="deploy-block__desc">{{ $t('embedPublish.visitorBindingSecretDesc') }}</p>
+
+            <div class="channel-key-control">
+              <t-input :model-value="displayVisitorSecret(editingId)" readonly type="text"
+                class="mono-text-input channel-key-input"
+                :placeholder="drawerChannel.visitor_binding_secret ? '' : $t('embedPublish.visitorBindingSecretUnavailable')" />
+              <template v-if="drawerChannel.visitor_binding_secret">
+                <t-button size="small" variant="text"
+                  :title="revealedVisitorSecrets[editingId] ? $t('embedPublish.hideKey') : $t('embedPublish.revealKey')"
+                  @click="toggleVisitorSecretReveal(editingId)">
+                  <t-icon :name="revealedVisitorSecrets[editingId] ? 'browse-off' : 'browse'" />
+                </t-button>
+                <t-button size="small" variant="text" :title="$t('embedPublish.copyVisitorBindingSecret')"
+                  @click="copyVisitorSecret(drawerChannel)">
+                  <t-icon name="file-copy" />
+                </t-button>
+              </template>
+              <t-popconfirm v-if="isAdmin" theme="warning"
+                :content="$t('embedPublish.rotateVisitorBindingSecretConfirm')"
+                :confirm-btn="{ content: $t('embedPublish.resetKeyConfirmOk'), theme: 'danger' }"
+                :cancel-btn="{ content: $t('common.cancel') }" @confirm="performRotateVisitorSecret(editingId)">
+                <t-button size="small" variant="text" theme="danger" :loading="rotatingVisitorSecret"
+                  :title="$t('embedPublish.rotateVisitorBindingSecret')">
+                  <t-icon name="refresh" />
+                </t-button>
+              </t-popconfirm>
+            </div>
+            <p v-if="drawerChannel && !drawerChannel.visitor_binding_secret" class="form-desc">
+              {{ $t('embedPublish.visitorBindingSecretUnavailable') }}
+            </p>
+          </div>
+
         </section>
       </div>
     </SettingDrawer>
@@ -408,6 +442,7 @@ import {
   updateEmbedChannel,
   deleteEmbedChannel,
   rotateEmbedToken,
+  rotateEmbedVisitorSecret,
   issueEmbedPreviewSession,
   buildEmbedSnippet,
   buildWidgetSnippet,
@@ -447,6 +482,7 @@ const channels = computed(() => {
   return allChannels.value.filter((ch) => ch.agent_id === filter)
 })
 const revealedTokens = reactive<Record<string, boolean>>({})
+const revealedVisitorSecrets = reactive<Record<string, boolean>>({})
 const previewVisible = ref(false)
 const previewChannel = ref<EmbedChannel | null>(null)
 const previewToken = ref('')
@@ -455,6 +491,7 @@ const previewLoading = ref(false)
 const previewNonce = ref(0)
 const previewLocale = ref('')
 const rotating = ref(false)
+const rotatingVisitorSecret = ref(false)
 const showDrawer = ref(false)
 const editingId = ref('')
 const editingEnabled = ref(true)
@@ -755,6 +792,28 @@ const copyToken = async (ch: EmbedChannel) => {
     return
   }
   await copyWithToast(token, 'embedPublish.tokenCopied')
+}
+
+const displayVisitorSecret = (channelId: string) => {
+  const secret = drawerChannel.value?.visitor_binding_secret || ''
+  if (!secret) return ''
+  if (revealedVisitorSecrets[channelId]) return secret
+  let masked = ''
+  for (let i = 0; i < secret.length; i++) masked += '•'
+  return masked
+}
+
+const toggleVisitorSecretReveal = (channelId: string) => {
+  revealedVisitorSecrets[channelId] = !revealedVisitorSecrets[channelId]
+}
+
+const copyVisitorSecret = async (ch: EmbedChannel) => {
+  const secret = ch.visitor_binding_secret || ''
+  if (!secret) {
+    MessagePlugin.warning(t('embedPublish.visitorBindingSecretUnavailable'))
+    return
+  }
+  await copyWithToast(secret, 'embedPublish.tokenCopied')
 }
 
 const iframeSnippet = (ch: EmbedChannel) => {
@@ -1062,6 +1121,26 @@ const performRotate = async (id: string) => {
     MessagePlugin.error(t('embedPublish.resetKeyFailed'))
   } finally {
     rotating.value = false
+  }
+}
+
+const performRotateVisitorSecret = async (id: string) => {
+  rotatingVisitorSecret.value = true
+  try {
+    const res = await rotateEmbedVisitorSecret(id)
+    if (res?.data?.visitor_binding_secret) {
+      const detail = await getEmbedChannel(id)
+      if (detail?.data) mergeChannelDetail(detail.data)
+      revealedVisitorSecrets[id] = true
+      MessagePlugin.success(t('embedPublish.rotateVisitorBindingSecretSuccess'))
+    } else {
+      MessagePlugin.error(t('embedPublish.rotateVisitorBindingSecretFailed'))
+    }
+    await load()
+  } catch {
+    MessagePlugin.error(t('embedPublish.rotateVisitorBindingSecretFailed'))
+  } finally {
+    rotatingVisitorSecret.value = false
   }
 }
 

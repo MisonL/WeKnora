@@ -18231,6 +18231,28 @@ paths:
       summary: Test connection with raw credentials (no persistence)
       tags:
       - DataSource
+  /embed-channels/{channel_id}/rotate-visitor-secret:
+    post:
+      description: 生成新的服务端访客绑定密钥；宿主后端用它计算 X-Embed-Visitor-Signature。旧密钥立即失效。
+      parameters:
+      - description: 渠道 ID
+        in: path
+        name: channel_id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            additionalProperties: true
+            type: object
+      security:
+      - Bearer: []
+      summary: 轮换访客绑定密钥
+      tags:
+      - 嵌入渠道
   /evaluation/:
     get:
       consumes:

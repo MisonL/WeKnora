@@ -297,6 +297,7 @@ func RegisterEmbedChannelRoutes(r *gin.RouterGroup, embedHandler *handler.EmbedC
 		channels.PUT("/:channel_id", g.Admin(), embedHandler.UpdateEmbedChannel)
 		channels.DELETE("/:channel_id", g.Admin(), embedHandler.DeleteEmbedChannel)
 		channels.POST("/:channel_id/rotate-token", g.Admin(), embedHandler.RotateEmbedToken)
+		channels.POST("/:channel_id/rotate-visitor-secret", g.Admin(), embedHandler.RotateEmbedVisitorSecret)
 		channels.POST("/:channel_id/preview-session", g.Admin(), embedHandler.IssuePreviewSession)
 		channels.GET("/:channel_id/stats", g.Viewer(), embedHandler.GetEmbedChannelStats)
 	}

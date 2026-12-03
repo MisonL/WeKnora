@@ -17,6 +17,7 @@ type EmbedChannel struct {
 	Name                   string         `json:"name"                gorm:"type:varchar(255);not null;default:''"`
 	Enabled                bool           `json:"enabled"             gorm:"not null;default:true"`
 	PublishToken           string         `json:"-"                   gorm:"type:varchar(64);not null;default:''"`
+	VisitorBindingSecret   string         `json:"-"                   gorm:"type:varchar(128);not null;default:''"`
 	AllowedOrigins         JSON           `json:"allowed_origins"     gorm:"type:jsonb;not null;default:'[]'" swaggertype:"array,string"`
 	WelcomeMessage         string         `json:"welcome_message"      gorm:"type:text;not null;default:''"`
 	RateLimitPerMinute     int            `json:"rate_limit_per_minute" gorm:"not null;default:30"`
@@ -123,6 +124,7 @@ type EmbedChannelUpdate struct {
 	DefaultLocale          *string
 	WebhookURL             *string
 	WebhookSecret          *string
+	VisitorBindingSecret   *string
 }
 
 // EmbedChannelPublicConfig is returned to anonymous embed clients (no secrets).

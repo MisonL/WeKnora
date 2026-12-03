@@ -128,6 +128,71 @@ func TestExchangeEmbedSessionUnavailable(t *testing.T) {
 	}
 }
 
+func TestExchangeEmbedSessionRequiresVisitorBindingSignature(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	const (
+		channelID = "channel-1"
+		secret    = "evs_handler_secret"
+		visitor   = "customer-a"
+	)
+	svc := &exchangeEmbedSvc{sessionToken: "ems_bound", expiresIn: 1800}
+	h := &EmbedChannelHandler{embedSvc: svc}
+
+	r := gin.New()
+	r.POST("/exchange", func(c *gin.Context) {
+		ch := &types.EmbedChannel{ID: channelID, Enabled: true, VisitorBindingSecret: secret}
+		ctx := context.WithValue(c.Request.Context(), types.EmbedChannelContextKey, ch)
+		c.Request = c.Request.WithContext(ctx)
+		h.ExchangeEmbedSession(c)
+	})
+
+	post := func(signature string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "/exchange", nil)
+		req.Header.Set("Authorization", "Embed em_publish_token")
+		req.Header.Set(types.EmbedVisitorHeader, visitor)
+		if signature != "" {
+			req.Header.Set("X-Embed-Visitor-Signature", signature)
+		}
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		return w
+	}
+
+	if w := post(""); w.Code != http.StatusForbidden {
+		t.Fatalf("missing signature: status = %d, body = %s", w.Code, w.Body.String())
+	}
+	if w := post(service.EmbedVisitorBindingSignature(secret, "customer-b")); w.Code != http.StatusForbidden {
+		t.Fatalf("signature for another visitor: status = %d, body = %s", w.Code, w.Body.String())
+	}
+	w := post(service.EmbedVisitorBindingSignature(secret, visitor))
+	if w.Code != http.StatusOK {
+		t.Fatalf("valid signature: status = %d, body = %s", w.Code, w.Body.String())
+	}
+}
+
+func TestExchangeEmbedSessionRejectsVisitorWhenChannelHasNoBindingSecret(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	h := &EmbedChannelHandler{embedSvc: &exchangeEmbedSvc{sessionToken: "ems_anon", expiresIn: 1800}}
+
+	r := gin.New()
+	r.POST("/exchange", func(c *gin.Context) {
+		ch := &types.EmbedChannel{ID: "channel-1", Enabled: true}
+		ctx := context.WithValue(c.Request.Context(), types.EmbedChannelContextKey, ch)
+		c.Request = c.Request.WithContext(ctx)
+		h.ExchangeEmbedSession(c)
+	})
+
+	req := httptest.NewRequest(http.MethodPost, "/exchange", nil)
+	req.Header.Set("Authorization", "Embed em_publish_token")
+	req.Header.Set(types.EmbedVisitorHeader, "customer-a")
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+
+	if w.Code != http.StatusForbidden {
+		t.Fatalf("status = %d, want 403", w.Code)
+	}
+}
+
 func TestExchangeEmbedSessionRejectsSessionToken(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	h := &EmbedChannelHandler{embedSvc: &exchangeEmbedSvc{sessionToken: "ems_new", expiresIn: 1800}}
@@ -147,5 +212,20 @@ func TestExchangeEmbedSessionRejectsSessionToken(t *testing.T) {
 
 	if w.Code != http.StatusForbidden {
 		t.Fatalf("status = %d, want 403", w.Code)
+	}
+}
+
+func TestEmbedChannelResponseOnlyExposesVisitorSecretWithPublishToken(t *testing.T) {
+	ch := &types.EmbedChannel{ID: "ch-1", VisitorBindingSecret: "evs_secret"}
+	admin := embedChannelResponse(ch, "em_publish")
+	if admin["visitor_binding_secret"] != "evs_secret" {
+		t.Fatalf("admin response secret = %#v, want evs_secret", admin["visitor_binding_secret"])
+	}
+	list := embedChannelResponse(ch, "")
+	if _, ok := list["visitor_binding_secret"]; ok {
+		t.Fatalf("list response leaked visitor binding secret: %#v", list)
+	}
+	if list["has_visitor_binding_secret"] != true {
+		t.Fatalf("has_visitor_binding_secret = %#v, want true", list["has_visitor_binding_secret"])
 	}
 }

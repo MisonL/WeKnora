@@ -169,6 +169,6 @@ git worktree remove --force /tmp/nora-baseline
 - 2026-12-01：发布 r30（`v0.9.1-oss-sts-r30`），汇总 r25–r29 四轮审查修复、上传准入与解析预算、迁移门禁、解析尝试栅栏与墓碑退款重试。
 - 2026-12-02：发布 r31（`v0.9.1-oss-sts-r31`），修复 r30 评审的 4 项 P1 与 1 项 P2：墓碑退款重试补齐租户上下文、重解析快照与向量删除失败改为重试而不误删、日志脱敏覆盖 JSON 转义后的预签名链接、FAQ 编辑器切库串任务；同时带上企微同 Bot 重连适配。生产恢复墓碑保留 7 天。
 - 2026-12-02：发布 r32（`v0.9.1-oss-sts-r32`），修复 r31 上线后复查发现的问题：COS 预签名 URL 的 `q-ak`/`q-signature` 未脱敏且分号参数会跳过整条 URL、知识库已删的墓碑向量未清理即结算、上一版 embedding 模型无法解析时 purge 旧 chunk 导致旧维度向量孤立。
-- 2026-12-03：同步上游 `main` 到 `2936e4404`（21 个提交），merge commit `5261a10e6`。冲突处置：保留 fork 的 embed 路径绑定与会话 id 校验、SystemAdmin 拒绝日志与 FAQ 清理任务类型；`docreader/reconnect` 只保留路由层一处注册；上游新增迁移 `000138_agent_prompts_principal_width` 顺延为 `000141`；`knowledge_reembed.go` 改调 fork 的包级 `buildFAQIndexInfoList`；新上游测试的 FAQ task_id 改为带租户段。上游新增的 host-bound 访客隔离要求安全模式（publish token 不出服务端），见 `CHANGELOG.md` 的 Upgrade Notes。
+- 2026-12-03：同步上游 `main` 到 `2936e4404`（21 个提交），merge commit `5261a10e6`。冲突处置：保留 fork 的 embed 路径绑定与会话 id 校验、SystemAdmin 拒绝日志与 FAQ 清理任务类型；`docreader/reconnect` 只保留路由层一处注册；上游新增迁移 `000138_agent_prompts_principal_width` 顺延为 `000141`；`knowledge_reembed.go` 改调 fork 的包级 `buildFAQIndexInfoList`；新上游测试的 FAQ task_id 改为带租户段。上游新增的 host-bound 访客隔离改为必须携带 `X-Embed-Visitor-Signature`（渠道服务端 `visitor_binding_secret` 的 HMAC-SHA256，迁移 000142），publish token 泄露也不再能伪造访客身份。
 
 相关：[[nora-r9-pr5223-released]]、[[weknora-partial-update-field-wipe]]、[[nora-fork-independent-development]]、[[nora-worktree-and-recovery]]

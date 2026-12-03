@@ -291,6 +291,35 @@ func (h *EmbedChannelHandler) RotateEmbedToken(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"success": true, "data": embedChannelResponse(ch, token)})
 }
 
+// RotateEmbedVisitorSecret godoc
+// @Summary      轮换访客绑定密钥
+// @Description  生成新的服务端访客绑定密钥；宿主后端用它计算 X-Embed-Visitor-Signature。旧密钥立即失效。
+// @Tags         嵌入渠道
+// @Produce      json
+// @Param        channel_id  path      string  true  "渠道 ID"
+// @Success      200         {object}  map[string]interface{}
+// @Security     Bearer
+// @Router       /embed-channels/{channel_id}/rotate-visitor-secret [post]
+func (h *EmbedChannelHandler) RotateEmbedVisitorSecret(c *gin.Context) {
+	channelID := secutils.SanitizeForLog(c.Param("channel_id"))
+	tenantID := c.GetUint64(types.TenantIDContextKey.String())
+	secret, err := service.GenerateEmbedVisitorBindingSecret()
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to generate visitor binding secret"})
+		return
+	}
+	if _, err := h.embedSvc.Update(c.Request.Context(), tenantID, channelID, &types.EmbedChannelUpdate{
+		VisitorBindingSecret: &secret,
+	}); err != nil {
+		writeEmbedMgmtError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{
+		"success": true,
+		"data":    gin.H{"visitor_binding_secret": secret},
+	})
+}
+
 func (h *EmbedChannelHandler) IssuePreviewSession(c *gin.Context) {
 	channelID := secutils.SanitizeForLog(c.Param("channel_id"))
 	tenantID := c.GetUint64(types.TenantIDContextKey.String())
@@ -389,6 +418,19 @@ func (h *EmbedChannelHandler) ExchangeEmbedSession(c *gin.Context) {
 	if statusCode != 0 {
 		c.JSON(statusCode, gin.H{"error": errMsg})
 		return
+	}
+	// A visitor id decides whose history the session token can read. The
+	// publish token is not enough to trust it: the host backend must sign it
+	// with the channel's server-side binding secret, which never reaches a
+	// browser. Channels without a secret (created before this field existed)
+	// reject visitor-bound exchange until one is rotated in.
+	if visitorID != "" {
+		if err := service.VerifyEmbedVisitorBindingSignature(
+			ch.VisitorBindingSecret, visitorID, c.GetHeader("X-Embed-Visitor-Signature"),
+		); err != nil {
+			c.JSON(http.StatusForbidden, gin.H{"error": "invalid or missing visitor binding signature"})
+			return
+		}
 	}
 	sessionToken, expiresIn, err := h.embedSvc.IssueSessionToken(ctx, ch.ID, visitorID)
 	if err != nil {
@@ -1147,30 +1189,34 @@ func (h *EmbedChannelHandler) GetEmbedChannelStats(c *gin.Context) {
 
 func embedChannelResponse(ch *types.EmbedChannel, publishToken string) gin.H {
 	row := gin.H{
-		"id":                       ch.ID,
-		"tenant_id":                ch.TenantID,
-		"agent_id":                 ch.AgentID,
-		"name":                     ch.Name,
-		"enabled":                  ch.Enabled,
-		"allowed_origins":          ch.AllowedOriginsList(),
-		"welcome_message":          ch.WelcomeMessage,
-		"rate_limit_per_minute":    ch.RateLimitPerMinute,
-		"rate_limit_per_day":       ch.RateLimitPerDay,
-		"primary_color":            ch.PrimaryColor,
-		"page_title":               ch.PageTitle,
-		"header_title_mode":        types.NormalizeEmbedHeaderTitleMode(ch.HeaderTitleMode),
-		"show_suggested_questions": ch.ShowSuggestedQuestions,
-		"widget_position":          ch.WidgetPosition,
-		"allow_web_search":         ch.AllowWebSearch,
-		"allow_file_upload":        ch.AllowFileUpload,
-		"default_locale":           ch.DefaultLocale,
-		"webhook_url":              ch.WebhookURL,
-		"has_webhook_secret":       ch.WebhookSecret != "",
-		"created_at":               ch.CreatedAt,
-		"updated_at":               ch.UpdatedAt,
+		"id":                         ch.ID,
+		"tenant_id":                  ch.TenantID,
+		"agent_id":                   ch.AgentID,
+		"name":                       ch.Name,
+		"enabled":                    ch.Enabled,
+		"allowed_origins":            ch.AllowedOriginsList(),
+		"welcome_message":            ch.WelcomeMessage,
+		"rate_limit_per_minute":      ch.RateLimitPerMinute,
+		"rate_limit_per_day":         ch.RateLimitPerDay,
+		"primary_color":              ch.PrimaryColor,
+		"page_title":                 ch.PageTitle,
+		"header_title_mode":          types.NormalizeEmbedHeaderTitleMode(ch.HeaderTitleMode),
+		"show_suggested_questions":   ch.ShowSuggestedQuestions,
+		"widget_position":            ch.WidgetPosition,
+		"allow_web_search":           ch.AllowWebSearch,
+		"allow_file_upload":          ch.AllowFileUpload,
+		"default_locale":             ch.DefaultLocale,
+		"webhook_url":                ch.WebhookURL,
+		"has_webhook_secret":         ch.WebhookSecret != "",
+		"has_visitor_binding_secret": ch.VisitorBindingSecret != "",
+		"created_at":                 ch.CreatedAt,
+		"updated_at":                 ch.UpdatedAt,
 	}
 	if publishToken != "" {
 		row["publish_token"] = publishToken
+		if ch.VisitorBindingSecret != "" {
+			row["visitor_binding_secret"] = ch.VisitorBindingSecret
+		}
 	}
 	return row
 }

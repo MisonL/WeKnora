@@ -2,9 +2,12 @@ package service
 
 import (
 	"context"
+	"crypto/hmac"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/base64"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"strings"
@@ -23,6 +26,12 @@ var (
 	ErrEmbedChannelDisabled = errors.New("embed channel is disabled")
 	ErrEmbedChunkNotFound   = errors.New("embed chunk not found")
 	ErrEmbedChunkForbidden  = errors.New("embed chunk not accessible")
+	// ErrEmbedVisitorBindingUnavailable means the channel has no visitor
+	// binding secret, so a host-supplied visitor_id cannot be trusted.
+	ErrEmbedVisitorBindingUnavailable = errors.New("embed visitor binding is not configured for this channel")
+	// ErrEmbedVisitorSignatureInvalid covers a missing, malformed or
+	// mismatched visitor binding signature.
+	ErrEmbedVisitorSignatureInvalid = errors.New("invalid embed visitor binding signature")
 )
 
 type embedChannelService struct {
@@ -54,6 +63,46 @@ func generateEmbedPublishToken() (string, error) {
 	return "em_" + base64.RawURLEncoding.EncodeToString(buf), nil
 }
 
+// GenerateEmbedVisitorBindingSecret mints a server-side secret used to sign
+// host-supplied visitor ids at /exchange. It is never sent to browsers: only
+// the channel admin and the host backend may hold it.
+func GenerateEmbedVisitorBindingSecret() (string, error) {
+	buf := make([]byte, embedTokenBytes)
+	if _, err := rand.Read(buf); err != nil {
+		return "", err
+	}
+	return "evs_" + base64.RawURLEncoding.EncodeToString(buf), nil
+}
+
+// EmbedVisitorBindingSignature returns the lowercase hex HMAC-SHA256 of the
+// visitor id under the channel's binding secret. Host backends send it as
+// X-Embed-Visitor-Signature next to visitor_id.
+func EmbedVisitorBindingSignature(secret, visitorID string) string {
+	mac := hmac.New(sha256.New, []byte(secret))
+	mac.Write([]byte(visitorID))
+	return hex.EncodeToString(mac.Sum(nil))
+}
+
+// VerifyEmbedVisitorBindingSignature checks a host-supplied signature in
+// constant time. A channel without a secret cannot authorise a visitor id.
+func VerifyEmbedVisitorBindingSignature(secret, visitorID, signature string) error {
+	if strings.TrimSpace(secret) == "" {
+		return ErrEmbedVisitorBindingUnavailable
+	}
+	provided, err := hex.DecodeString(strings.TrimSpace(signature))
+	if err != nil || len(provided) == 0 {
+		return ErrEmbedVisitorSignatureInvalid
+	}
+	expected, err := hex.DecodeString(EmbedVisitorBindingSignature(secret, visitorID))
+	if err != nil {
+		return ErrEmbedVisitorSignatureInvalid
+	}
+	if subtle.ConstantTimeCompare(provided, expected) != 1 {
+		return ErrEmbedVisitorSignatureInvalid
+	}
+	return nil
+}
+
 func (s *embedChannelService) Create(
 	ctx context.Context, tenantID uint64, agentID string, req *types.EmbedChannel,
 ) (*types.EmbedChannel, string, error) {
@@ -62,6 +111,10 @@ func (s *embedChannelService) Create(
 		return nil, "", err
 	}
 	token, err := generateEmbedPublishToken()
+	if err != nil {
+		return nil, "", err
+	}
+	bindingSecret, err := GenerateEmbedVisitorBindingSecret()
 	if err != nil {
 		return nil, "", err
 	}
@@ -75,6 +128,7 @@ func (s *embedChannelService) Create(
 		Name:                   strings.TrimSpace(req.Name),
 		Enabled:                req.Enabled,
 		PublishToken:           token,
+		VisitorBindingSecret:   bindingSecret,
 		AllowedOrigins:         originsJSON,
 		WelcomeMessage:         req.WelcomeMessage,
 		RateLimitPerMinute:     req.RateLimitPerMinute,
@@ -166,6 +220,9 @@ func (s *embedChannelService) Update(
 	}
 	if update.WebhookSecret != nil {
 		ch.WebhookSecret = strings.TrimSpace(*update.WebhookSecret)
+	}
+	if update.VisitorBindingSecret != nil {
+		ch.VisitorBindingSecret = strings.TrimSpace(*update.VisitorBindingSecret)
 	}
 	if update.WidgetPosition != nil {
 		ch.WidgetPosition = types.NormalizeEmbedWidgetPosition(*update.WidgetPosition)

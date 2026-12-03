@@ -150,11 +150,14 @@ POST /api/v1/embed/:channel_id/exchange
 Authorization: Embed em_xxx
 Origin: https://your-site.example.com
 Content-Type: application/json
+X-Embed-Visitor-Signature: <hex HMAC-SHA256(visitor_binding_secret, visitor_id)>
 
 { "visitor_id": "tenant_a:user_123" }
 ```
 
-> **安全前置要求**：启用绑定访客隔离的渠道**必须仅使用安全模式**（`publish_token` 仅保存在业务后端，切勿在同一渠道的页面 HTML 中直接暴露 `data-token="em_..."`）。如果同一宿主系统服务多个业务租户，建议在业务后端将 `visitor_id` 构造为渠道内全局唯一标识（如 `<host_tenant_id>:<host_user_id>`），并在未登录时直接返回 401，不要回退为空字符串。
+`visitor_binding_secret` 是渠道的服务端密钥（管理端 `GET /api/v1/embed-channels/:id` 可见，`POST /api/v1/embed-channels/:id/rotate-visitor-secret` 轮换）。宿主后端必须对 `visitor_id` 的 UTF-8 原文计算 HMAC-SHA256 并以小写十六进制放进 `X-Embed-Visitor-Signature`；缺失、格式错误或不匹配一律 403。没有配置密钥的旧渠道会拒绝所有带 `visitor_id` 的交换，需先轮换一次密钥。
+
+> **安全前置要求**：publish token 在静态模式下写在页面 HTML 里，**不能**用来证明访客身份；访客绑定只信任上述 HMAC。仍然建议启用绑定访客隔离的渠道使用安全模式（`publish_token` 仅保存在业务后端，切勿在页面 HTML 中直接暴露 `data-token="em_..."`），并把 `visitor_binding_secret` 与 publish token 分开保管。如果同一宿主系统服务多个业务租户，建议在业务后端将 `visitor_id` 构造为渠道内全局唯一标识（如 `<host_tenant_id>:<host_user_id>`），并在未登录时直接返回 401，不要回退为空字符串。
 
 绑定访客后的行为：
 
