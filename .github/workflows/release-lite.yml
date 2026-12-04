@@ -145,7 +145,7 @@ jobs:
             (cd out && shasum -a 256 "$NAME."* > "$NAME.sha256")
           fi
 
-      - uses: actions/upload-artifact@v8
+      - uses: actions/upload-artifact@v7
         with:
           name: cli-${{ matrix.goos }}-${{ matrix.goarch }}
           path: out/weknora-cli_*
@@ -306,6 +306,14 @@ jobs:
         if: runner.os == 'Windows'
         run: choco install nsis -y
 
+      # The sqlite-vec C shim includes <sqlite3.h>; Windows runners have no
+      # system SQLite headers (Linux/macOS images do). vcpkg is preinstalled.
+      - name: Install SQLite headers (Windows)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          "$VCPKG_INSTALLATION_ROOT/vcpkg.exe" install sqlite3:x64-windows
+
       - name: Resolve version
         id: ver
         shell: bash
@@ -320,7 +328,7 @@ jobs:
         shell: bash
         run: |
           export GOLANG_PROTOBUF_REGISTRATION_CONFLICT=warn
-          export CGO_CFLAGS="-Wno-deprecated-declarations"
+          export CGO_CFLAGS="-Wno-deprecated-declarations -I${VCPKG_INSTALLATION_ROOT//\\//}/installed/x64-windows/include"
           cd cmd/desktop
           go build -p 1 -buildvcs=false -tags "desktop,sqlite_fts5,production" -o _prebuild_tmp.exe . || true
           rm -f _prebuild_tmp.exe
@@ -333,6 +341,9 @@ jobs:
           eval "$(./scripts/get_version.sh env)"
           LDFLAGS="$(./scripts/get_version.sh ldflags) -X 'google.golang.org/protobuf/reflect/protoregistry.conflictPolicy=warn'"
           export CGO_CFLAGS="-Wno-deprecated-declarations"
+          if [ "${{ runner.os }}" = "Windows" ]; then
+            export CGO_CFLAGS="${CGO_CFLAGS} -I${VCPKG_INSTALLATION_ROOT//\\//}/installed/x64-windows/include"
+          fi
 
           BUILD_TAGS="sqlite_fts5"
           NSIS_FLAG=""
