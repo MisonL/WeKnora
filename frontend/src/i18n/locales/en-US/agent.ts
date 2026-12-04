@@ -1237,8 +1237,8 @@ export default {
       wait_agent: 'Wait for agent',
       openPage: 'Open page',
       viewPage: 'View page',
-      searchWeKnora-PlusDocs: 'Search product docs',
-      readWeKnora-PlusDoc: 'Read product doc',
+      searchWeKnoraDocs: 'Search product docs',
+      readWeKnoraDoc: 'Read product doc',
       readPage: 'View page',
       selectTab: 'Select tab',
       fillPage: 'Fill page'

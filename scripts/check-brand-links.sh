@@ -1,0 +1,37 @@
+#!/usr/bin/env bash
+# Guard user-visible links and release names against drifting back to the
+# pre-rename fork. History files (FORK.md, RELEASES.md, CHANGELOG.md) keep old
+# names on purpose, so they are excluded.
+set -euo pipefail
+
+repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "${repo_root}"
+
+fail=0
+
+report() {
+    echo "check-brand-links: $*" >&2
+    fail=1
+}
+
+# Old fork repository URLs outside the history files.
+if git grep -nE 'github\.com/MisonL/WeKnora([^A-Za-z-]|$)|gitlab-base\.qdama\.cn/Mison/WeKnora([^A-Za-z-]|$)' -- \
+    . ':!FORK.md' ':!RELEASES.md' ':!CHANGELOG.md' >&2; then
+    report "old fork repository URL found"
+fi
+
+# Old pre-Plus tag prefix in current-facing files.
+if git grep -n 'v0\.9\.1-oss-sts-r' -- \
+    README.md README_CN.md README_JA.md README_KO.md \
+    .github deploy helm scripts docker-compose.yml docs \
+    ':!FORK.md' ':!RELEASES.md' ':!CHANGELOG.md' >&2; then
+    report "old release tag prefix found in current-facing files"
+fi
+
+# Swagger metadata must carry the fork name; docs/swagger* are generated from
+# cmd/server/main.go, so a stale generation is a real drift signal.
+if ! grep -q 'WeKnora-Plus API' docs/docs.go; then
+    report "docs/docs.go swagger title is not WeKnora-Plus"
+fi
+
+exit "${fail}"

@@ -1235,8 +1235,8 @@ export default {
       wait_agent: 'Ожидать агента',
       openPage: 'Открыть страницу',
       viewPage: 'Просмотр страницы',
-      searchWeKnora-PlusDocs: 'Поиск в документации',
-      readWeKnora-PlusDoc: 'Чтение документации',
+      searchWeKnoraDocs: 'Поиск в документации',
+      readWeKnoraDoc: 'Чтение документации',
       readPage: 'Просмотр страницы',
       selectTab: 'Выбор вкладки',
       fillPage: 'Заполнение страницы'

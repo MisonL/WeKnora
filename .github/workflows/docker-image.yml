@@ -31,6 +31,9 @@ jobs:
             echo "branch build: release validation skipped"
           fi
 
+      - name: Check fork links and release names
+        run: bash scripts/check-brand-links.sh
+
   build-ui:
     needs: validate
     runs-on: ubuntu-latest

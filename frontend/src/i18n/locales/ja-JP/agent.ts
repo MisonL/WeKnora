@@ -1237,8 +1237,8 @@ export default {
       wait_agent: 'エージェントを待機',
       openPage: 'ページを開く',
       viewPage: 'ページを確認',
-      searchWeKnora-PlusDocs: '製品ドキュメントを検索',
-      readWeKnora-PlusDoc: '製品ドキュメントを読む',
+      searchWeKnoraDocs: '製品ドキュメントを検索',
+      readWeKnoraDoc: '製品ドキュメントを読む',
       readPage: 'ページを確認',
       selectTab: 'タブを選択',
       fillPage: 'ページに入力'

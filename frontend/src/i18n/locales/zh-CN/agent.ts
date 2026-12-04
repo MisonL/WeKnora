@@ -1235,8 +1235,8 @@ export default {
       wait_agent: '等待智能体',
       openPage: '打开页面',
       viewPage: '查看页面',
-      searchWeKnora-PlusDocs: '搜索产品文档',
-      readWeKnora-PlusDoc: '阅读产品文档',
+      searchWeKnoraDocs: '搜索产品文档',
+      readWeKnoraDoc: '阅读产品文档',
       readPage: '查看当前页面',
       selectTab: '切换标签',
       fillPage: '填写页面'

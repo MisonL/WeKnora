@@ -11751,8 +11751,17 @@ definitions:
       minio_enabled:
         type: boolean
         x-agent: true
+      release_tag:
+        type: string
+        x-agent: true
       started_at:
         description: StartedAt is the server process boot time (RFC3339, UTC).
+        type: string
+        x-agent: true
+      upstream_commit:
+        type: string
+        x-agent: true
+      upstream_version:
         type: string
         x-agent: true
       uptime_seconds:
@@ -15123,11 +15132,11 @@ definitions:
     type: object
 info:
   contact:
-    name: WeKnora Github
-    url: https://github.com/Tencent/WeKnora
-  description: WeKnora 知识库管理系统 API 文档
+    name: WeKnora-Plus contributors
+    url: https://github.com/MisonL/WeKnora-Plus
+  description: WeKnora-Plus 知识库管理系统 API 文档
   termsOfService: http://swagger.io/terms/
-  title: WeKnora API
+  title: WeKnora-Plus API
   version: "1.0"
 paths:
   /admin/memory/subjects:

@@ -1235,8 +1235,8 @@ export default {
       wait_agent: '에이전트 대기',
       openPage: '페이지 열기',
       viewPage: '페이지 확인',
-      searchWeKnora-PlusDocs: '제품 문서 검색',
-      readWeKnora-PlusDoc: '제품 문서 읽기',
+      searchWeKnoraDocs: '제품 문서 검색',
+      readWeKnoraDoc: '제품 문서 읽기',
       readPage: '페이지 보기',
       selectTab: '탭 선택',
       fillPage: '페이지 입력'
