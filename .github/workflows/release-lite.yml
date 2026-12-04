@@ -307,12 +307,20 @@ jobs:
         run: choco install nsis -y
 
       # The sqlite-vec C shim includes <sqlite3.h>; Windows runners have no
-      # system SQLite headers (Linux/macOS images do). vcpkg is preinstalled.
-      - name: Install SQLite headers (Windows)
+      # system SQLite headers. Reuse the amalgamation header that
+      # mattn/go-sqlite3 compiles into the same binary so the declarations
+      # match the linked symbols; a vcpkg DLL header declares __imp_sqlite3_*
+      # and fails to link against the statically compiled amalgamation.
+      - name: Prepare SQLite header (Windows)
         if: runner.os == 'Windows'
         shell: bash
         run: |
-          "$VCPKG_INSTALLATION_ROOT/vcpkg.exe" install sqlite3:x64-windows
+          go mod download github.com/mattn/go-sqlite3
+          HDR_DIR="${RUNNER_TEMP}/sqlite-headers"
+          mkdir -p "$HDR_DIR"
+          HDR="$(ls "$(go env GOMODCACHE)"/github.com/mattn/go-sqlite3@*/sqlite3-binding.h | head -1)"
+          cp "$HDR" "$HDR_DIR/sqlite3.h"
+          echo "SQLITE_INCLUDE_DIR=${HDR_DIR//\\//}" >> "$GITHUB_ENV"
 
       - name: Resolve version
         id: ver
@@ -328,7 +336,7 @@ jobs:
         shell: bash
         run: |
           export GOLANG_PROTOBUF_REGISTRATION_CONFLICT=warn
-          export CGO_CFLAGS="-Wno-deprecated-declarations -I${VCPKG_INSTALLATION_ROOT//\\//}/installed/x64-windows/include"
+          export CGO_CFLAGS="-Wno-deprecated-declarations -I${SQLITE_INCLUDE_DIR}"
           cd cmd/desktop
           go build -p 1 -buildvcs=false -tags "desktop,sqlite_fts5,production" -o _prebuild_tmp.exe . || true
           rm -f _prebuild_tmp.exe
@@ -342,7 +350,7 @@ jobs:
           LDFLAGS="$(./scripts/get_version.sh ldflags) -X 'google.golang.org/protobuf/reflect/protoregistry.conflictPolicy=warn'"
           export CGO_CFLAGS="-Wno-deprecated-declarations"
           if [ "${{ runner.os }}" = "Windows" ]; then
-            export CGO_CFLAGS="${CGO_CFLAGS} -I${VCPKG_INSTALLATION_ROOT//\\//}/installed/x64-windows/include"
+            export CGO_CFLAGS="${CGO_CFLAGS} -I${SQLITE_INCLUDE_DIR}"
           fi
 
           BUILD_TAGS="sqlite_fts5"
