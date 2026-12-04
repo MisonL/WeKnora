@@ -285,6 +285,9 @@ func (h *SystemHandler) emitAdminAudit(
 // GetSystemInfoResponse defines the response structure for system info
 type GetSystemInfoResponse struct {
 	Version             string `json:"version" extensions:"x-agent"`
+	ReleaseTag          string `json:"release_tag,omitempty" extensions:"x-agent"`
+	UpstreamVersion     string `json:"upstream_version,omitempty" extensions:"x-agent"`
+	UpstreamCommit      string `json:"upstream_commit,omitempty" extensions:"x-agent"`
 	Edition             string `json:"edition" extensions:"x-agent"`
 	CommitID            string `json:"commit_id,omitempty" extensions:"x-agent"`
 	BuildTime           string `json:"build_time,omitempty" extensions:"x-agent"`
@@ -310,11 +313,14 @@ type GetSystemInfoResponse struct {
 
 // 编译时注入的版本信息
 var (
-	Version   = "unknown"
-	Edition   = "standard"
-	CommitID  = "unknown"
-	BuildTime = "unknown"
-	GoVersion = "unknown"
+	Version         = "unknown"
+	ReleaseTag      = "unknown"
+	UpstreamVersion = "unknown"
+	UpstreamCommit  = "unknown"
+	Edition         = "standard"
+	CommitID        = "unknown"
+	BuildTime       = "unknown"
+	GoVersion       = "unknown"
 )
 
 // GetSystemInfo godoc
@@ -381,6 +387,9 @@ func (h *SystemHandler) GetSystemInfo(c *gin.Context) {
 
 	response := GetSystemInfoResponse{
 		Version:             Version,
+		ReleaseTag:          ReleaseTag,
+		UpstreamVersion:     UpstreamVersion,
+		UpstreamCommit:      UpstreamCommit,
 		Edition:             Edition,
 		CommitID:            CommitID,
 		BuildTime:           BuildTime,

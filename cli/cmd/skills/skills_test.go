@@ -62,7 +62,7 @@ func TestWriteSkills_WritesAndIsIdempotent(t *testing.T) {
 	assert.Len(t, forced, total, "--force rewrites every file")
 }
 
-// TestResolveDir: explicit --dir wins; empty falls back to ~/.claude/skills.
+// TestResolveDir: explicit --dir wins; empty falls back to ~/.agents/skills.
 func TestResolveDir(t *testing.T) {
 	got, err := resolveDir("/custom/path")
 	require.NoError(t, err)
@@ -71,7 +71,7 @@ func TestResolveDir(t *testing.T) {
 	def, err := resolveDir("")
 	require.NoError(t, err)
 	assert.True(t, filepath.IsAbs(def), "default dir must be absolute")
-	assert.Contains(t, def, filepath.Join(".claude", "skills"))
+	assert.Contains(t, def, filepath.Join(".agents", "skills"))
 }
 
 // TestResolveDir_ExpandsTilde pins that a leading ~ in --dir is expanded to the

@@ -149,3 +149,32 @@ than in `licenses/sources/modules.tsv`, which records Go modules only
 - Modifications by WeKnora: none.
 - Corresponding source: [PyPI](https://pypi.org/project/numpy/2.3.4/) and
   [upstream repository](https://github.com/numpy/numpy).
+
+## WeKnora-Plus additions
+
+The following notices supplement, and do not replace, the upstream notices
+above. WeKnora-Plus is an unofficial fork; see `NOTICE` for the fork
+declaration.
+
+### JSZip
+
+- Component: `jszip`, version `3.10.1` (frontend bundle).
+- Used for client-side ZIP handling in document previews.
+- License: `(MIT OR GPL-3.0-or-later)`. This distribution selects the MIT
+  option; the GPL option is not used.
+- Copyright: Stuart Knightley and contributors.
+- Corresponding source: [GitHub](https://github.com/Stuk/jszip).
+
+### Dependency inventories
+
+- Frontend production licenses are checked by
+  `scripts/collect-npm-licenses.mjs` against
+  [`licenses/npm-allowlist.txt`](licenses/npm-allowlist.txt). Generated
+  inventory: `licenses/npm-inventory.txt`.
+- Docreader Python licenses are checked by
+  `scripts/check-python-licenses.sh` against
+  [`licenses/python-allowlist.txt`](licenses/python-allowlist.txt). Generated
+  inventory: `licenses/python-inventory.txt`.
+- The app image carries the bundle under `/app/`; the UI image serves it at
+  `/licenses/`; the docreader image carries the static bundle under
+  `/app/licenses/`.

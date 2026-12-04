@@ -1,0 +1,15 @@
+# License families allowed in the docreader Python environment.
+# Matching is case-insensitive substring matching; GPL/AGPL are rejected unless
+# explicitly listed here (LGPL is treated separately from GPL).
+MIT
+BSD
+Apache
+ISC
+MPL
+PSF
+Python Software Foundation
+CC0
+Unlicense
+Zlib
+LGPL-2.1
+LGPL-3.0

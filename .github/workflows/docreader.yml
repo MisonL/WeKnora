@@ -5,6 +5,11 @@ on:
     branches: [main]
     paths:
       - "docreader/**"
+      - "LICENSE"
+      - "NOTICE"
+      - "THIRD_PARTY_NOTICES.md"
+      - "licenses/**"
+      - "scripts/check-python-licenses.sh"
       - "go.mod"
       - "go.sum"
       - "testdata/**"
@@ -14,6 +19,11 @@ on:
   pull_request:
     paths:
       - "docreader/**"
+      - "LICENSE"
+      - "NOTICE"
+      - "THIRD_PARTY_NOTICES.md"
+      - "licenses/**"
+      - "scripts/check-python-licenses.sh"
       - "go.mod"
       - "go.sum"
       - "testdata/**"
@@ -60,6 +70,9 @@ jobs:
 
       - name: Install Python dependencies
         run: uv sync --project docreader --locked --no-dev --python ${{ env.PYTHON_VERSION }}
+
+      - name: Check dependency licenses
+        run: bash scripts/check-python-licenses.sh
 
       - name: Compile Python sources
         run: uv run --project docreader --python ${{ env.PYTHON_VERSION }} python -m compileall -q docreader

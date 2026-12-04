@@ -54,6 +54,10 @@ PATHS=(
   app/scripts
   app/config
   app/dataset/samples
+  app/LICENSE
+  app/NOTICE
+  app/THIRD_PARTY_NOTICES.md
+  app/licenses
 )
 
 WORK=$(mktemp -d)
@@ -79,13 +83,29 @@ die_full_transfer() {
 }
 
 # 1. Image metadata is inherited from the base, so any change there (new env
-#    var, entrypoint, user, exposed port) would be silently dropped.
+#    var, entrypoint, user, exposed port) would be silently dropped. Labels are
+#    handled separately: non-release labels must match, and the release-specific
+#    labels are written into the delta Dockerfile below.
 meta() {
   docker image inspect "$1" --format \
     '{{json .Config.Env}}|{{json .Config.Entrypoint}}|{{json .Config.Cmd}}|{{.Config.User}}|{{.Config.WorkingDir}}|{{json .Config.ExposedPorts}}|{{json .Config.Volumes}}'
 }
-if [[ "$(meta "$NEW_IMAGE")" != "$(meta "$BASE_IMAGE")" ]]; then
-  die_full_transfer "image metadata (ENV/ENTRYPOINT/CMD/USER/WORKDIR/PORTS/VOLUMES) differs"
+stable_labels() {
+  docker image inspect "$1" --format '{{json .Config.Labels}}' | python3 -c '
+import json, sys
+labels = json.load(sys.stdin) or {}
+release_keys = {
+    "org.opencontainers.image.created",
+    "org.opencontainers.image.version",
+    "org.opencontainers.image.revision",
+    "io.weknora.release.version",
+}
+print(json.dumps({k: v for k, v in labels.items() if k not in release_keys}, sort_keys=True))
+'
+}
+if [[ "$(meta "$NEW_IMAGE")" != "$(meta "$BASE_IMAGE")" ]] || \
+   [[ "$(stable_labels "$NEW_IMAGE")" != "$(stable_labels "$BASE_IMAGE")" ]]; then
+  die_full_transfer "image metadata (ENV/ENTRYPOINT/CMD/USER/WORKDIR/PORTS/VOLUMES/LABELS) differs"
 fi
 
 # 2. Every tracked path must exist in both images. A path that disappeared from
@@ -156,6 +176,12 @@ fi
       echo "COPY $name /$p"
     fi
   done
+  docker image inspect "$NEW_IMAGE" --format '{{json .Config.Labels}}' | python3 -c '
+import json, sys
+labels = json.load(sys.stdin) or {}
+for key, value in sorted(labels.items()):
+    print(f"LABEL {json.dumps(key)}={json.dumps(value)}")
+'
 } > "$CTX/Dockerfile"
 
 echo "build-delta: changed paths: ${changed[*]}"

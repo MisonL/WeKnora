@@ -97,24 +97,11 @@ check_platform() {
 
 # 获取版本信息
 get_version_info() {
-    # 从VERSION文件获取版本号
-    if [ -f "VERSION" ]; then
-        VERSION=$(cat VERSION | tr -d '\n\r')
-    else
-        VERSION="unknown"
-    fi
-    
-    # 获取commit ID
-    if command -v git >/dev/null 2>&1; then
-        COMMIT_ID=$(git rev-parse --short HEAD 2>/dev/null || echo "unknown")
-    else
-        COMMIT_ID="unknown"
-    fi
-    
-    # 获取构建时间
-    BUILD_TIME=$(date -u '+%Y-%m-%d %H:%M:%S UTC')
-    
-    log_info "版本信息: $VERSION"
+    # Single source of truth: upstream baseline, fork release tag, full commit.
+    eval "$(./scripts/get_version.sh env)"
+
+    log_info "版本信息: $RELEASE_TAG ($RELEASE_VERSION)"
+    log_info "上游基线: $UPSTREAM_VERSION ($UPSTREAM_COMMIT)"
     log_info "Commit ID: $COMMIT_ID"
     log_info "构建时间: $BUILD_TIME"
 }
@@ -134,7 +121,10 @@ build_app_image() {
         --build-arg GOPROXY_ARG=${GOPROXY:-"https://mirrors.aliyun.com/goproxy/,direct"} \
         --build-arg GOSUMDB_ARG=${GOSUMDB:-"off"} \
         --build-arg APK_MIRROR_ARG="${APK_MIRROR_ARG:-mirrors.aliyun.com}" \
-        --build-arg VERSION_ARG="$VERSION" \
+        --build-arg VERSION_ARG="$RELEASE_VERSION" \
+        --build-arg RELEASE_TAG_ARG="$RELEASE_TAG" \
+        --build-arg UPSTREAM_VERSION_ARG="$UPSTREAM_VERSION" \
+        --build-arg UPSTREAM_COMMIT_ARG="$UPSTREAM_COMMIT" \
         --build-arg COMMIT_ID_ARG="$COMMIT_ID" \
         --build-arg BUILD_TIME_ARG="$BUILD_TIME" \
         --build-arg WITH_ANYDOC=${WITH_ANYDOC:-1} \
@@ -167,7 +157,10 @@ build_docreader_image() {
         --build-arg APT_MIRROR="${APT_MIRROR:-http://mirrors.aliyun.com}" \
         --build-arg PLAYWRIGHT_DOWNLOAD_HOST="${PLAYWRIGHT_DOWNLOAD_HOST:-}" \
         --build-arg PLAYWRIGHT_WEBKIT_DOWNLOAD_HOST="${PLAYWRIGHT_WEBKIT_DOWNLOAD_HOST:-}" \
-        --build-arg VERSION_ARG="$VERSION" \
+        --build-arg VERSION_ARG="$RELEASE_VERSION" \
+        --build-arg RELEASE_TAG_ARG="$RELEASE_TAG" \
+        --build-arg UPSTREAM_VERSION_ARG="$UPSTREAM_VERSION" \
+        --build-arg UPSTREAM_COMMIT_ARG="$UPSTREAM_COMMIT" \
         --build-arg COMMIT_ID_ARG="$COMMIT_ID" \
         -f docker/Dockerfile.docreader \
         -t wechatopenai/weknora-docreader:latest \
@@ -191,9 +184,16 @@ build_frontend_image() {
     # 获取版本信息（用于注入前端 commit hash）
     get_version_info
 
-    docker build \
+    DOCKER_BUILDKIT=1 docker build \
         --platform $PLATFORM \
+        --build-context root=. \
+        --build-arg VITE_FRONTEND_VERSION="$RELEASE_VERSION" \
         --build-arg VITE_FRONTEND_COMMIT="$COMMIT_ID" \
+        --build-arg RELEASE_TAG_ARG="$RELEASE_TAG" \
+        --build-arg RELEASE_VERSION_ARG="$RELEASE_VERSION" \
+        --build-arg UPSTREAM_VERSION_ARG="$UPSTREAM_VERSION" \
+        --build-arg UPSTREAM_COMMIT_ARG="$UPSTREAM_COMMIT" \
+        --build-arg COMMIT_ID_ARG="$COMMIT_ID" \
         --build-arg NPM_REGISTRY="${NPM_REGISTRY:-https://registry.npmmirror.com}" \
         ${NODE_MAX_OLD_SPACE_SIZE:+--build-arg NODE_MAX_OLD_SPACE_SIZE="$NODE_MAX_OLD_SPACE_SIZE"} \
         -f frontend/Dockerfile \

@@ -1,20 +1,20 @@
 {
   "$schema": "https://wails.io/schemas/config.v2.json",
-  "name": "WeKnora Lite",
+  "name": "WeKnora-Plus Lite",
   "outputfilename": "WeKnora Lite",
   "frontend:dir": "../../frontend",
   "wailsjsdir": "../../frontend/src",
   "build:tags": "desktop",
   "author": {
-    "name": "WeKnora Team",
+    "name": "WeKnora-Plus contributors",
     "email": ""
   },
   "info": {
-    "companyName": "Tencent",
-    "productName": "WeKnora Lite",
+    "companyName": "WeKnora-Plus contributors",
+    "productName": "WeKnora-Plus Lite",
     "productVersion": "1.0.0",
-    "copyright": "Copyright 2026 Tencent",
-    "comments": "WeKnora Desktop Edition"
+    "copyright": "Copyright 2026 WeKnora-Plus contributors",
+    "comments": "WeKnora-Plus Desktop Edition"
   },
   "mac": {
     "category": "public.app-category.productivity",

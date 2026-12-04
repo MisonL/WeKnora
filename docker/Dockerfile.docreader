@@ -82,8 +82,21 @@ RUN chmod +x docreader/scripts/generate_proto.sh && \
 FROM python:3.10.18-bookworm AS runner
 
 ARG VERSION_ARG=unknown
+ARG RELEASE_TAG_ARG=unknown
+ARG UPSTREAM_VERSION_ARG=unknown
+ARG UPSTREAM_COMMIT_ARG=unknown
 ARG COMMIT_ID_ARG=unknown
-ENV DOCREADER_VERSION=${VERSION_ARG} DOCREADER_COMMIT_ID=${COMMIT_ID_ARG}
+ENV DOCREADER_VERSION=${VERSION_ARG} DOCREADER_COMMIT_ID=${COMMIT_ID_ARG} DOCREADER_RELEASE_TAG=${RELEASE_TAG_ARG}
+
+LABEL org.opencontainers.image.title="WeKnora-Plus DocReader" \
+      org.opencontainers.image.description="WeKnora-Plus document parser" \
+      org.opencontainers.image.version="${RELEASE_TAG_ARG}" \
+      org.opencontainers.image.revision="${COMMIT_ID_ARG}" \
+      org.opencontainers.image.licenses="MIT" \
+      org.opencontainers.image.source="https://github.com/MisonL/WeKnora-Plus" \
+      io.weknora.release.version="${VERSION_ARG}" \
+      io.weknora.upstream.version="${UPSTREAM_VERSION_ARG}" \
+      io.weknora.upstream.commit="${UPSTREAM_COMMIT_ARG}"
 
 ARG APT_MIRROR="http://mirrors.aliyun.com"
 RUN if [ -n "$APT_MIRROR" ]; then \
@@ -92,6 +105,12 @@ RUN if [ -n "$APT_MIRROR" ]; then \
     fi
 
 WORKDIR /app
+
+# The docreader image is part of the distributed product. Keep the license
+# bundle next to the application; the source archives are carried by the app
+# image and the release archives, not duplicated in this Python-only image.
+COPY LICENSE NOTICE THIRD_PARTY_NOTICES.md /app/licenses/
+COPY licenses /app/licenses/licenses
 
 # 安装运行时依赖（已移除 OCR/PaddleOCR 相关依赖）
 RUN apt-get update && apt-get install -y \

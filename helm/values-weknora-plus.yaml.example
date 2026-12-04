@@ -1,0 +1,27 @@
+# WeKnora-Plus image override.
+#
+# The upstream chart defaults to the Tencent images at the upstream version.
+# This fork does not assume a public registry yet. Copy this file, replace
+# REGISTRY with the namespace that publishes the WeKnora-Plus images, and pass
+# it with `-f`:
+#
+#   helm upgrade --install weknora ./helm \
+#     -f my-values.yaml \
+#     -f helm/values-weknora-plus.yaml.example
+#
+# The tag must match RELEASE_TAG and the images must be built from that tag.
+
+app:
+  image:
+    repository: REGISTRY/weknora-app
+    tag: weknora-plus-v0.9.1-r34
+
+frontend:
+  image:
+    repository: REGISTRY/weknora-ui
+    tag: weknora-plus-v0.9.1-r34
+
+docreader:
+  image:
+    repository: REGISTRY/weknora-docreader
+    tag: weknora-plus-v0.9.1-r34

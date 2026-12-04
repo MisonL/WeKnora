@@ -5,6 +5,12 @@ on:
     branches: [main]
     paths:
       - "frontend/**"
+      - "NOTICE"
+      - "LICENSE"
+      - "THIRD_PARTY_NOTICES.md"
+      - "licenses/**"
+      - "scripts/collect-npm-licenses.mjs"
+      - "scripts/get_version.sh"
       - "docs/swagger.json"
       - "scripts/build_frontend_dist.sh"
       - "scripts/test_embed_nginx.py"
@@ -12,6 +18,12 @@ on:
   pull_request:
     paths:
       - "frontend/**"
+      - "NOTICE"
+      - "LICENSE"
+      - "THIRD_PARTY_NOTICES.md"
+      - "licenses/**"
+      - "scripts/collect-npm-licenses.mjs"
+      - "scripts/get_version.sh"
       - "docs/swagger.json"
       - "scripts/build_frontend_dist.sh"
       - "scripts/test_embed_nginx.py"
@@ -49,6 +61,9 @@ jobs:
       - name: Install dependencies
         run: npm ci --no-audit --no-fund
 
+      - name: Check dependency licenses
+        run: node ../scripts/collect-npm-licenses.mjs --check
+
       - name: Run tests
         run: npm test
 
@@ -67,9 +82,12 @@ jobs:
 
       - name: Build UI image
         run: |
-          docker build \
+          eval "$(./scripts/get_version.sh env)"
+          DOCKER_BUILDKIT=1 docker build \
             -f frontend/Dockerfile \
-            --build-arg VITE_FRONTEND_COMMIT="${GITHUB_SHA::7}" \
+            --build-context root=. \
+            --build-arg VITE_FRONTEND_VERSION="${RELEASE_VERSION}" \
+            --build-arg VITE_FRONTEND_COMMIT="${GITHUB_SHA}" \
             -t weknora-ui:ci \
             frontend/
 

@@ -2,7 +2,7 @@ name: Build and Push Docker Image
 on:
   push:
     tags:
-      - "v*"
+      - "weknora-plus-v*"
     branches:
       - main
 
@@ -14,7 +14,25 @@ env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
 
 jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+
+      - name: Validate release identity
+        run: |
+          if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
+            bash scripts/validate-release.sh --tag "${GITHUB_REF_NAME}"
+          else
+            echo "branch build: release validation skipped"
+          fi
+
   build-ui:
+    needs: validate
     runs-on: ubuntu-latest
     steps:
       - name: Checkout code
@@ -24,7 +42,12 @@ jobs:
         id: version
         run: |
           eval "$(./scripts/get_version.sh env)"
+          echo "release_tag=$RELEASE_TAG" >> $GITHUB_OUTPUT
+          echo "release_version=$RELEASE_VERSION" >> $GITHUB_OUTPUT
+          echo "upstream_version=$UPSTREAM_VERSION" >> $GITHUB_OUTPUT
+          echo "upstream_commit=$UPSTREAM_COMMIT" >> $GITHUB_OUTPUT
           echo "commit_id=$COMMIT_ID" >> $GITHUB_OUTPUT
+          echo "commit_short=$COMMIT_SHORT" >> $GITHUB_OUTPUT
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v4
@@ -40,6 +63,21 @@ jobs:
         uses: docker/metadata-action@v6
         with:
           images: ${{ secrets.DOCKERHUB_USERNAME }}/weknora-ui
+          tags: |
+            type=ref,event=tag
+            type=ref,event=branch
+            type=raw,value=latest,enable=${{ startsWith(github.ref, 'refs/tags/') && !contains(github.ref_name, '-rc.') }}
+          flavor: |
+            latest=false
+          labels: |
+            org.opencontainers.image.title=WeKnora-Plus
+            org.opencontainers.image.version=${{ steps.version.outputs.release_tag }}
+            org.opencontainers.image.revision=${{ steps.version.outputs.commit_id }}
+            org.opencontainers.image.licenses=MIT
+            org.opencontainers.image.source=https://github.com/MisonL/WeKnora-Plus
+            io.weknora.release.version=${{ steps.version.outputs.release_version }}
+            io.weknora.upstream.version=${{ steps.version.outputs.upstream_version }}
+            io.weknora.upstream.commit=${{ steps.version.outputs.upstream_commit }}
 
       - name: Build ui Image
         uses: docker/build-push-action@v7
@@ -48,14 +86,23 @@ jobs:
           platforms: linux/amd64,linux/arm64
           file: frontend/Dockerfile
           context: ./frontend
+          build-contexts: |
+            root=.
           build-args: |
+            VITE_FRONTEND_VERSION=${{ steps.version.outputs.release_version }}
             VITE_FRONTEND_COMMIT=${{ steps.version.outputs.commit_id }}
+            RELEASE_TAG_ARG=${{ steps.version.outputs.release_tag }}
+            RELEASE_VERSION_ARG=${{ steps.version.outputs.release_version }}
+            UPSTREAM_VERSION_ARG=${{ steps.version.outputs.upstream_version }}
+            UPSTREAM_COMMIT_ARG=${{ steps.version.outputs.upstream_commit }}
+            COMMIT_ID_ARG=${{ steps.version.outputs.commit_id }}
           labels: ${{ steps.meta.outputs.labels }}
           tags: ${{ steps.meta.outputs.tags }}
           cache-from: type=gha,scope=build-ui
           cache-to: type=gha,scope=build-ui,mode=max
 
   build-docreader:
+    needs: validate
     runs-on: ubuntu-latest
     steps:
       - name: Free Disk Space
@@ -81,8 +128,12 @@ jobs:
         id: version
         run: |
           eval "$(./scripts/get_version.sh env)"
-          echo "version=$VERSION" >> $GITHUB_OUTPUT
+          echo "release_tag=$RELEASE_TAG" >> $GITHUB_OUTPUT
+          echo "release_version=$RELEASE_VERSION" >> $GITHUB_OUTPUT
+          echo "upstream_version=$UPSTREAM_VERSION" >> $GITHUB_OUTPUT
+          echo "upstream_commit=$UPSTREAM_COMMIT" >> $GITHUB_OUTPUT
           echo "commit_id=$COMMIT_ID" >> $GITHUB_OUTPUT
+          echo "commit_short=$COMMIT_SHORT" >> $GITHUB_OUTPUT
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v4
@@ -98,6 +149,21 @@ jobs:
         uses: docker/metadata-action@v6
         with:
           images: ${{ secrets.DOCKERHUB_USERNAME }}/weknora-docreader
+          tags: |
+            type=ref,event=tag
+            type=ref,event=branch
+            type=raw,value=latest,enable=${{ startsWith(github.ref, 'refs/tags/') && !contains(github.ref_name, '-rc.') }}
+          flavor: |
+            latest=false
+          labels: |
+            org.opencontainers.image.title=WeKnora-Plus DocReader
+            org.opencontainers.image.version=${{ steps.version.outputs.release_tag }}
+            org.opencontainers.image.revision=${{ steps.version.outputs.commit_id }}
+            org.opencontainers.image.licenses=MIT
+            org.opencontainers.image.source=https://github.com/MisonL/WeKnora-Plus
+            io.weknora.release.version=${{ steps.version.outputs.release_version }}
+            io.weknora.upstream.version=${{ steps.version.outputs.upstream_version }}
+            io.weknora.upstream.commit=${{ steps.version.outputs.upstream_commit }}
 
       - name: Build docreader Image
         uses: docker/build-push-action@v7
@@ -107,7 +173,10 @@ jobs:
           file: docker/Dockerfile.docreader
           context: .
           build-args: |
-            VERSION_ARG=${{ steps.version.outputs.version }}
+            VERSION_ARG=${{ steps.version.outputs.release_version }}
+            RELEASE_TAG_ARG=${{ steps.version.outputs.release_tag }}
+            UPSTREAM_VERSION_ARG=${{ steps.version.outputs.upstream_version }}
+            UPSTREAM_COMMIT_ARG=${{ steps.version.outputs.upstream_commit }}
             COMMIT_ID_ARG=${{ steps.version.outputs.commit_id }}
           labels: ${{ steps.meta.outputs.labels }}
           tags: ${{ steps.meta.outputs.tags }}
@@ -115,6 +184,7 @@ jobs:
           cache-to: type=gha,scope=build-docreader,mode=max
 
   build-sandbox:
+    needs: validate
     runs-on: ubuntu-latest
     steps:
       - name: Checkout code
@@ -214,6 +284,7 @@ jobs:
           cache-to: type=gha,scope=build-sandbox-desktop-cube,mode=max
 
   build-app:
+    needs: validate
     strategy:
       matrix:
         include:
@@ -238,25 +309,44 @@ jobs:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_PASSWORD }}
 
-      - name: Docker meta
-        id: meta
-        uses: docker/metadata-action@v6
-        with:
-          images: ${{ secrets.DOCKERHUB_USERNAME }}/weknora-app
-
       - name: Prepare version info
         id: version
         run: |
           # 使用统一的版本管理脚本
           eval "$(./scripts/get_version.sh env)"
-          echo "version=$VERSION" >> $GITHUB_OUTPUT
+          echo "release_tag=$RELEASE_TAG" >> $GITHUB_OUTPUT
+          echo "release_version=$RELEASE_VERSION" >> $GITHUB_OUTPUT
+          echo "upstream_version=$UPSTREAM_VERSION" >> $GITHUB_OUTPUT
+          echo "upstream_commit=$UPSTREAM_COMMIT" >> $GITHUB_OUTPUT
           echo "commit_id=$COMMIT_ID" >> $GITHUB_OUTPUT
+          echo "commit_short=$COMMIT_SHORT" >> $GITHUB_OUTPUT
           echo "build_time=$BUILD_TIME" >> $GITHUB_OUTPUT
-          
+
           platform=${{ matrix.platform }}
           echo "PLATFORM_PAIR=${platform//\//-}" >> $GITHUB_ENV
           # 显示版本信息
           ./scripts/get_version.sh info
+
+      - name: Docker meta
+        id: meta
+        uses: docker/metadata-action@v6
+        with:
+          images: ${{ secrets.DOCKERHUB_USERNAME }}/weknora-app
+          tags: |
+            type=ref,event=tag
+            type=ref,event=branch
+            type=raw,value=latest,enable=${{ startsWith(github.ref, 'refs/tags/') && !contains(github.ref_name, '-rc.') }}
+          flavor: |
+            latest=false
+          labels: |
+            org.opencontainers.image.title=WeKnora-Plus
+            org.opencontainers.image.version=${{ steps.version.outputs.release_tag }}
+            org.opencontainers.image.revision=${{ steps.version.outputs.commit_id }}
+            org.opencontainers.image.licenses=MIT
+            org.opencontainers.image.source=https://github.com/MisonL/WeKnora-Plus
+            io.weknora.release.version=${{ steps.version.outputs.release_version }}
+            io.weknora.upstream.version=${{ steps.version.outputs.upstream_version }}
+            io.weknora.upstream.commit=${{ steps.version.outputs.upstream_commit }}
       
       - name: Build app Image
         id: build
@@ -267,7 +357,10 @@ jobs:
           file: docker/Dockerfile.app
           context: .
           build-args: |
-            ${{ format('VERSION_ARG={0}', steps.version.outputs.version) }}
+            ${{ format('VERSION_ARG={0}', steps.version.outputs.release_version) }}
+            ${{ format('RELEASE_TAG_ARG={0}', steps.version.outputs.release_tag) }}
+            ${{ format('UPSTREAM_VERSION_ARG={0}', steps.version.outputs.upstream_version) }}
+            ${{ format('UPSTREAM_COMMIT_ARG={0}', steps.version.outputs.upstream_commit) }}
             ${{ format('COMMIT_ID_ARG={0}', steps.version.outputs.commit_id) }}
             ${{ format('BUILD_TIME_ARG={0}', steps.version.outputs.build_time) }}
             WITH_ANYDOC=1
@@ -294,6 +387,7 @@ jobs:
   merge:
     runs-on: ubuntu-latest
     needs:
+      - validate
       - build-app
     steps:
       - name: Download digests
@@ -317,6 +411,12 @@ jobs:
         uses: docker/metadata-action@v6
         with:
           images: ${{ secrets.DOCKERHUB_USERNAME }}/weknora-app
+          tags: |
+            type=ref,event=tag
+            type=ref,event=branch
+            type=raw,value=latest,enable=${{ startsWith(github.ref, 'refs/tags/') && !contains(github.ref_name, '-rc.') }}
+          flavor: |
+            latest=false
 
       - name: Create manifest list and push
         working-directory: ${{ runner.temp }}/digests

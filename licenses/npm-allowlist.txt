@@ -1,0 +1,19 @@
+# SPDX license identifiers allowed in the frontend production bundle.
+# One identifier per line; blank lines and # comments are ignored.
+# jszip is "(MIT OR GPL-3.0-or-later)"; the collector selects the MIT branch.
+MIT
+MIT-0
+ISC
+BSD-2-Clause
+BSD-3-Clause
+Apache-2.0
+MPL-2.0
+CC0-1.0
+0BSD
+Unlicense
+Python-2.0
+PSF-2.0
+BlueOak-1.0.0
+CC-BY-4.0
+Zlib
+WTFPL

@@ -1,6 +1,6 @@
-# weknora — WeKnora CLI
+# weknora — WeKnora-Plus CLI
 
-A command-line interface for the WeKnora RAG knowledge-base server. Lets you
+A command-line interface for the WeKnora-Plus RAG knowledge-base server. Lets you
 authenticate, manage knowledge bases and documents, run hybrid search, and
 ask streaming RAG questions from your terminal or from an AI agent.
 
@@ -44,22 +44,47 @@ For contributing to the CLI source, see [AGENTS.md](AGENTS.md).
 
 ## Install
 
-### From source
+### One-line install (recommended)
 
-Requires Go 1.26+.
+Every tagged WeKnora-Plus release ships pre-built CLI archives with checksums
+and the `install.sh` script. The installer downloads the matching binary for
+your OS/architecture, verifies SHA-256, installs `weknora`, and refreshes the
+bundled Agent Skills:
 
 ```bash
-git clone https://github.com/Tencent/WeKnora.git
-cd WeKnora/cli
-go build -o weknora .
-sudo mv weknora /usr/local/bin/   # or anywhere on $PATH
+curl -fsSL https://raw.githubusercontent.com/MisonL/WeKnora-Plus/main/scripts/install.sh | bash
 ```
 
-### Pre-built binaries
+Upgrade later with the same script:
 
-Building from source is the supported install method today. Pre-built binaries,
-`go install`, and a Homebrew formula are planned to accompany a tagged release;
-until then, use the from-source build above.
+```bash
+curl -fsSL https://raw.githubusercontent.com/MisonL/WeKnora-Plus/main/scripts/install.sh | bash -s -- --upgrade
+```
+
+Use `WEKNORA_VERSION=weknora-plus-v0.9.1-r34` to pin a release, or set
+`WEKNORA_INSTALL_DIR` / `WEKNORA_SKILLS_DIR` to change the destinations.
+
+Windows PowerShell:
+
+```powershell
+irm https://raw.githubusercontent.com/MisonL/WeKnora-Plus/main/scripts/install.ps1 -OutFile "$env:TEMP\install-weknora.ps1"
+& "$env:TEMP\install-weknora.ps1"
+```
+
+Upgrade on Windows with `-Upgrade`. Both installers write the bundled skills
+to `~/.agents/skills` by default.
+
+### From source
+
+Requires Go 1.26+. Use this only when you need to build a development version.
+
+```bash
+git clone https://github.com/MisonL/WeKnora-Plus.git
+cd WeKnora-Plus/cli
+go build -o weknora .
+mkdir -p "$HOME/.local/bin" && mv weknora "$HOME/.local/bin/"
+"$HOME/.local/bin/weknora" skills install --force
+```
 
 ---
 
@@ -156,7 +181,7 @@ Install them with the CLI (the skills are embedded in the binary, no checkout
 needed):
 
 ```bash
-weknora skills install                      # writes to ~/.claude/skills
+weknora skills install                      # writes to ~/.agents/skills
 weknora skills install --dir <agent-skills-dir> --force   # other agents / overwrite
 weknora skills list --format json           # what would be installed
 ```
@@ -165,6 +190,14 @@ Existing files are left untouched without `--force`; `--dry-run` previews the
 file list. Each skill's frontmatter records the CLI version it was
 `tested_against`; a CI parity test (`internal/skillparity`) fails if a skill
 ever references a command, flag, or MCP tool the CLI no longer has.
+
+### MCP is read-only; prefer the CLI for writes
+
+`weknora mcp serve` exposes a curated **read-only** tool surface over stdio for
+MCP-compatible clients. It is suitable for search and document reading, but it
+cannot upload, edit, delete, or reparse knowledge-base content. Use the CLI
+(`weknora doc upload`, `doc reparse`, `doc delete`, `faq import`, ...) for
+writes; the bundled Agent Skills teach an AI client which path to choose.
 
 ---
 
@@ -303,7 +336,7 @@ is the guard against unintended writes.
 
 ## Advanced operations not exposed as flags
 
-WeKnora CLI exposes top use cases as polished commands; deep
+WeKnora-Plus CLI exposes top use cases as polished commands; deep
 configuration goes through the raw HTTP passthrough. CLI flag coverage
 targets common workflows, not 1:1 API parity. Examples of deep
 operations that intentionally go through `weknora api`:
@@ -451,7 +484,7 @@ macOS / Windows × Go 1.26, path-filtered to changes under `cli/`.
 ## Contributing / Reporting issues
 
 - **Bugs and feature requests**: file an issue at
-  [github.com/Tencent/WeKnora/issues](https://github.com/Tencent/WeKnora/issues).
+  [github.com/Tencent/WeKnora/issues](https://github.com/MisonL/WeKnora-Plus/issues).
 - **Security disclosures**: see the repository-level
   [SECURITY.md](../SECURITY.md). Do not file public issues for
   security findings.

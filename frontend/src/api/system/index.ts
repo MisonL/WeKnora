@@ -26,6 +26,9 @@ export async function deletePlatformAPIKey(keyId: number): Promise<{ success: bo
 
 export interface SystemInfo {
   version: string
+  release_tag?: string
+  upstream_version?: string
+  upstream_commit?: string
   edition?: string
   commit_id?: string
   build_time?: string

@@ -1,0 +1,21 @@
+WeKnora-Plus
+Copyright (C) 2026 WeKnora-Plus contributors
+
+This distribution is an unofficial community fork of WeKnora
+(https://github.com/Tencent/WeKnora), which is Copyright (C) 2026 Tencent
+and licensed under the MIT License. The original LICENSE file is included
+unchanged; this NOTICE does not replace or modify it.
+
+Modifications made by the WeKnora-Plus project are Copyright (C) 2026
+WeKnora-Plus contributors and are released under the same MIT terms unless a
+file or third-party component states otherwise. The modification history is
+maintained in the project repository at
+https://github.com/MisonL/WeKnora-Plus.
+
+Third-party components remain under their own licenses. See
+THIRD_PARTY_NOTICES.md and the LICENSE file for the full list and terms. The
+container images and release archives include a license bundle generated from
+the same source tree.
+
+WeKnora-Plus is not affiliated with, sponsored by, or endorsed by Tencent.
+"Tencent", "WeKnora", and related marks belong to their respective owners.

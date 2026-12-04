@@ -60,7 +60,7 @@ WeKnora 是一个基于 LLM 的开源企业知识框架，集 RAG 问答、ReAct
 ### 启动命令
 
 \`\`\`bash
-git clone https://github.com/Tencent/WeKnora && cd WeKnora
+git clone https://github.com/MisonL/WeKnora-Plus && cd WeKnora-Plus
 cp .env.example .env       # 修改你的模型与数据库配置
 make dev-start             # 启动 postgres / redis / qdrant
 make dev-app               # 启动后端，热重载

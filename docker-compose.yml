@@ -7,8 +7,16 @@ services:
     # otherwise pass it explicitly or the system-info page shows "unknown".
     build:
       context: ./frontend
+      additional_contexts:
+        root: .
       args:
+        VITE_FRONTEND_VERSION: ${VITE_FRONTEND_VERSION:-unknown}
         VITE_FRONTEND_COMMIT: ${VITE_FRONTEND_COMMIT:-unknown}
+        RELEASE_TAG_ARG: ${RELEASE_TAG_ARG:-unknown}
+        RELEASE_VERSION_ARG: ${RELEASE_VERSION_ARG:-unknown}
+        UPSTREAM_VERSION_ARG: ${UPSTREAM_VERSION_ARG:-unknown}
+        UPSTREAM_COMMIT_ARG: ${UPSTREAM_COMMIT_ARG:-unknown}
+        COMMIT_ID_ARG: ${COMMIT_ID_ARG:-unknown}
         NPM_REGISTRY: ${NPM_REGISTRY:-}
         NODE_MAX_OLD_SPACE_SIZE: ${NODE_MAX_OLD_SPACE_SIZE:-4096}
     container_name: WeKnora-frontend

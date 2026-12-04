@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"time"
 
@@ -28,6 +29,102 @@ type githubRelease struct {
 	TagName string        `json:"tag_name"`
 	HTMLURL string        `json:"html_url"`
 	Assets  []githubAsset `json:"assets"`
+}
+
+// releaseVersion is the comparable part of a WeKnora-Plus release tag. The
+// upstream X.Y.Z is compared first; for the same upstream base, a release with
+// an rN suffix is newer than one without it, and larger rN wins.
+type releaseVersion struct {
+	major, minor, patch int
+	sequence            int
+	hasSequence         bool
+}
+
+func parseReleaseVersion(value string) (releaseVersion, bool) {
+	value = strings.TrimPrefix(value, "weknora-plus-")
+	value = strings.TrimPrefix(value, "v")
+	if i := strings.IndexByte(value, '+'); i >= 0 {
+		value = value[:i]
+	}
+
+	var parsed releaseVersion
+	if i := strings.LastIndex(value, "-r"); i >= 0 {
+		if sequence, err := strconv.Atoi(value[i+2:]); err == nil {
+			parsed.sequence = sequence
+			parsed.hasSequence = true
+			value = value[:i]
+		}
+	}
+	if i := strings.IndexByte(value, '-'); i >= 0 {
+		value = value[:i]
+	}
+	parts := strings.Split(value, ".")
+	if len(parts) != 3 {
+		return releaseVersion{}, false
+	}
+	numbers := make([]int, 3)
+	for i, part := range parts {
+		number, err := strconv.Atoi(part)
+		if err != nil {
+			return releaseVersion{}, false
+		}
+		numbers[i] = number
+	}
+	parsed.major, parsed.minor, parsed.patch = numbers[0], numbers[1], numbers[2]
+	return parsed, true
+}
+
+func compareReleaseVersions(a, b releaseVersion) int {
+	if a.major != b.major {
+		if a.major > b.major {
+			return 1
+		}
+		return -1
+	}
+	if a.minor != b.minor {
+		if a.minor > b.minor {
+			return 1
+		}
+		return -1
+	}
+	if a.patch != b.patch {
+		if a.patch > b.patch {
+			return 1
+		}
+		return -1
+	}
+	if a.hasSequence != b.hasSequence {
+		if a.hasSequence {
+			return 1
+		}
+		return -1
+	}
+	if a.sequence > b.sequence {
+		return 1
+	}
+	if a.sequence < b.sequence {
+		return -1
+	}
+	return 0
+}
+
+func isNewerRelease(latest, current string) bool {
+	latestVersion, latestOK := parseReleaseVersion(latest)
+	currentVersion, currentOK := parseReleaseVersion(current)
+	if latestOK && currentOK {
+		return compareReleaseVersions(latestVersion, currentVersion) > 0
+	}
+
+	latestSemver := latest
+	if !strings.HasPrefix(latestSemver, "v") {
+		latestSemver = "v" + latestSemver
+	}
+	currentSemver := current
+	if !strings.HasPrefix(currentSemver, "v") {
+		currentSemver = "v" + currentSemver
+	}
+	return semver.IsValid(latestSemver) && semver.IsValid(currentSemver) &&
+		semver.Compare(latestSemver, currentSemver) > 0
 }
 
 func checkUpdate(ctx context.Context, currentVersion string, showUpToDate bool, autoDownload bool) {
@@ -50,14 +147,14 @@ func checkUpdate(ctx context.Context, currentVersion string, showUpToDate bool, 
 		}
 
 		client := &http.Client{Timeout: 10 * time.Second}
-		req, err := http.NewRequest("GET", "https://api.github.com/repos/Tencent/WeKnora/releases/latest", nil)
+		req, err := http.NewRequest("GET", "https://api.github.com/repos/MisonL/WeKnora-Plus/releases/latest", nil)
 		if err != nil {
 			logger.Warnf(context.Background(), "Check update failed: %v", err)
 			return
 		}
 
 		// Add User-Agent header which is required/recommended by GitHub API
-		req.Header.Set("User-Agent", "WeKnora-Lite-Desktop-App")
+		req.Header.Set("User-Agent", "WeKnora-Plus-Lite-Desktop-App")
 
 		// Add Authorization header if GITHUB_TOKEN is present to increase rate limit
 		if token := os.Getenv("GITHUB_TOKEN"); token != "" {
@@ -109,8 +206,7 @@ func checkUpdate(ctx context.Context, currentVersion string, showUpToDate bool, 
 			latestVersion = "v" + latestVersion
 		}
 
-		if semver.IsValid(latestVersion) && semver.IsValid(currentVersion) {
-			if semver.Compare(latestVersion, currentVersion) > 0 {
+		if isNewerRelease(latestVersion, currentVersion) {
 				assetURL, assetName := findBestAsset(release.Assets, runtime.GOOS, runtime.GOARCH)
 
 				if autoDownload && assetURL != "" {
@@ -119,7 +215,7 @@ func checkUpdate(ctx context.Context, currentVersion string, showUpToDate bool, 
 					return
 				}
 
-				msg := fmt.Sprintf("A new version of WeKnora Lite is available!\n\nCurrent version: %s\nLatest version: %s\n\nWould you like to download it now?", currentVersion, latestVersion)
+				msg := fmt.Sprintf("A new version of WeKnora-Plus Lite is available!\n\nCurrent version: %s\nLatest version: %s\n\nWould you like to download it now?", currentVersion, latestVersion)
 				choice, _ := wailsruntime.MessageDialog(ctx, wailsruntime.MessageDialogOptions{
 					Type:          wailsruntime.InfoDialog,
 					Title:         "Update Available",
@@ -136,14 +232,13 @@ func checkUpdate(ctx context.Context, currentVersion string, showUpToDate bool, 
 					}
 				}
 				return
-			}
 		}
 
 		if showUpToDate {
 			wailsruntime.MessageDialog(ctx, wailsruntime.MessageDialogOptions{
 				Type:          wailsruntime.InfoDialog,
 				Title:         "Up to Date",
-				Message:       fmt.Sprintf("You are using the latest version of WeKnora Lite.\n\nCurrent version: %s", currentVersion),
+				Message:       fmt.Sprintf("You are using the latest version of WeKnora-Plus Lite.\n\nCurrent version: %s", currentVersion),
 				Buttons:       []string{"OK"},
 				DefaultButton: "OK",
 			})
@@ -280,7 +375,7 @@ func downloadAndInstall(ctx context.Context, url string, filename string, curren
 		choice, _ := wailsruntime.MessageDialog(ctx, wailsruntime.MessageDialogOptions{
 			Type:          wailsruntime.InfoDialog,
 			Title:         "Update Ready",
-			Message:       fmt.Sprintf("WeKnora Lite %s has been downloaded successfully.\n\nWould you like to restart and install the new version now?", latestVersion),
+			Message:       fmt.Sprintf("WeKnora-Plus Lite %s has been downloaded successfully.\n\nWould you like to restart and install the new version now?", latestVersion),
 			Buttons:       []string{"Restart Now", "Later"},
 			DefaultButton: "Restart Now",
 		})
