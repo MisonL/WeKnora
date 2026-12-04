@@ -43,4 +43,13 @@ fallback="$(cd "${no_tag}" && bash scripts/get_version.sh env)"
 expect_contains "${fallback}" 'RELEASE_TAG=v0.9.1' "fallback release tag"
 expect_contains "${fallback}" 'RELEASE_VERSION=0.9.1' "fallback release version"
 
+# Docker builds have no .git and pass the commit through the environment.
+explicit_sha="0123456789abcdef0123456789abcdef01234567"
+explicit="$(cd "${fixture}" && COMMIT_ID="${explicit_sha}" bash scripts/get_version.sh json)"
+expect_contains "${explicit}" "\"commit_id\": \"${explicit_sha}\"" "explicit COMMIT_ID"
+
+ci_sha="89abcdef0123456789abcdef0123456789abcdef"
+ci="$(cd "${fixture}" && GITHUB_SHA="${ci_sha}" bash scripts/get_version.sh json)"
+expect_contains "${ci}" "\"commit_id\": \"${ci_sha}\"" "GITHUB_SHA fallback"
+
 echo "get_version tests passed"

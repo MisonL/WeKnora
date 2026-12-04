@@ -12,6 +12,8 @@ UPSTREAM_COMMIT="unknown"
 RELEASE_TAG=""
 RELEASE_VERSION="unknown"
 RELEASE_SEQUENCE=""
+# Docker builds have no .git; the Dockerfile exports COMMIT_ID for make.
+COMMIT_ID_EXPLICIT="${COMMIT_ID:-}"
 COMMIT_ID="unknown"
 COMMIT_SHORT="unknown"
 EDITION="${EDITION:-standard}"
@@ -67,7 +69,11 @@ else
 fi
 
 # Full commit SHA: OCI revision and /system/info must agree with the Git tag.
-if [ -n "${GITHUB_SHA:-}" ]; then
+# Priority: explicit COMMIT_ID (Docker build arg exported by the Dockerfile),
+# then the CI-provided GITHUB_SHA, then the local checkout.
+if [ -n "${COMMIT_ID_EXPLICIT}" ] && [ "${COMMIT_ID_EXPLICIT}" != "unknown" ]; then
+    COMMIT_ID="${COMMIT_ID_EXPLICIT}"
+elif [ -n "${GITHUB_SHA:-}" ]; then
     COMMIT_ID="${GITHUB_SHA}"
 elif command -v git >/dev/null 2>&1; then
     COMMIT_ID=$(git rev-parse HEAD 2>/dev/null || echo "unknown")
