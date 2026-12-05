@@ -93,9 +93,20 @@ check_images() {
 }
 
 check_promoted_images() {
-    local rc_tag="$1" base_tag="$2" repo rc_ref base_ref rc_id base_id
+    local rc_tag="$1" base_tag="$2" repo rc_ref base_ref rc_id base_id base found
     [ -n "${PROMOTE_IMAGES:-}" ] || die "--promote requires PROMOTE_IMAGES=<repo[,repo...]> to compare image identities"
     command -v docker >/dev/null 2>&1 || die "docker is required for --promote image comparison"
+    # Promotion covers exactly the three release images; a partial list must
+    # not pass the gate.
+    for base in weknora-app weknora-ui weknora-docreader; do
+        found=0
+        for repo in ${PROMOTE_IMAGES//,/ }; do
+            case "${repo}" in
+                "${base}"|*/"${base}") found=1 ;;
+            esac
+        done
+        [ "${found}" -eq 1 ] || die "PROMOTE_IMAGES must include ${base}"
+    done
     for repo in ${PROMOTE_IMAGES//,/ }; do
         rc_ref="${repo}:${rc_tag}"
         base_ref="${repo}:${base_tag}"

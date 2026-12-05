@@ -475,6 +475,10 @@ services:
         - PLAYWRIGHT_DOWNLOAD_HOST=${PLAYWRIGHT_DOWNLOAD_HOST:-}
         - PLAYWRIGHT_WEBKIT_DOWNLOAD_HOST=${PLAYWRIGHT_WEBKIT_DOWNLOAD_HOST:-}
         - VERSION_ARG=${DOCREADER_VERSION:-unknown}
+        - RELEASE_TAG_ARG=${RELEASE_TAG_ARG:-unknown}
+        - RELEASE_VERSION_ARG=${RELEASE_VERSION_ARG:-unknown}
+        - UPSTREAM_VERSION_ARG=${UPSTREAM_VERSION_ARG:-unknown}
+        - UPSTREAM_COMMIT_ARG=${UPSTREAM_COMMIT_ARG:-unknown}
         - COMMIT_ID_ARG=${DOCREADER_COMMIT_ID:-unknown}
     container_name: WeKnora-docreader
     # docreader gRPC ships without auth/TLS and is only consumed by the app
