@@ -10,6 +10,7 @@
 #   WEKNORA_SKILLS_DIR    skills directory (default $HOME/.agents/skills)
 #   WEKNORA_VERSION       exact release tag, e.g. weknora-plus-v0.9.1-r34
 #   WEKNORA_RELEASES_URL  releases API override for mirrors/offline setups
+#   GITHUB_TOKEN          optional; avoids anonymous GitHub API rate limits
 set -euo pipefail
 
 REPO="MisonL/WeKnora-Plus"
@@ -58,10 +59,10 @@ case "${os}" in
 esac
 
 if [ -n "${WEKNORA_VERSION:-}" ]; then
-    release_json="$(curl -fsSL --connect-timeout 10 --max-time 60 "${auth_args[@]}" "${RELEASES_URL}/tags/${WEKNORA_VERSION}")" \
+    release_json="$(curl -fsSL --connect-timeout 10 --max-time 60 ${auth_args[@]+"${auth_args[@]}"} "${RELEASES_URL}/tags/${WEKNORA_VERSION}")" \
         || fail "cannot download release metadata for ${WEKNORA_VERSION}"
 else
-    release_json="$(curl -fsSL --connect-timeout 10 --max-time 60 "${auth_args[@]}" "${RELEASES_URL}/latest")" \
+    release_json="$(curl -fsSL --connect-timeout 10 --max-time 60 ${auth_args[@]+"${auth_args[@]}"} "${RELEASES_URL}/latest")" \
         || fail "cannot download latest release metadata"
 fi
 

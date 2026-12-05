@@ -53,6 +53,7 @@ bundled Agent Skills:
 
 ```bash
 curl -fsSL https://github.com/MisonL/WeKnora-Plus/releases/latest/download/install.sh | bash
+# If your IP hits GitHub's anonymous API rate limit, export GITHUB_TOKEN first.
 ```
 
 Upgrade later with the same script:
