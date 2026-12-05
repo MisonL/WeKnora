@@ -28,6 +28,14 @@ if git grep -n 'v0\.9\.1-oss-sts-r' -- \
     report "old release tag prefix found in current-facing files"
 fi
 
+# Protocol header names and other machine-readable identifiers are part of the
+# wire contract, not user-facing branding. Renaming X-WeKnora-* to X-WeKnora-Plus-*
+# silently breaks client/server interop (see embed_webhook signature header).
+if git grep -nE 'X-WeKnora-Plus|localStorage\.[a-zA-Z]*[gG]et\("weknora-plus' -- \
+    . ':!scripts/check-brand-links.sh' >&2; then
+    report "branded rename leaked into a protocol header or storage key"
+fi
+
 # Swagger metadata must carry the fork name; docs/swagger* are generated from
 # cmd/server/main.go, so a stale generation is a real drift signal.
 if ! grep -q 'WeKnora-Plus API' docs/docs.go; then
