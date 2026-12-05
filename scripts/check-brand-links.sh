@@ -48,4 +48,13 @@ if ! grep -q 'WeKnora-Plus API' docs/docs.go; then
     report "docs/docs.go swagger title is not WeKnora-Plus"
 fi
 
+# Website docs must send edit/social/clone traffic to the fork; the Go module
+# import strings inside website-docs prose legitimately stay Tencent/WeKnora.
+if ! grep -q "const repo = 'https://github.com/MisonL/WeKnora-Plus'" website-docs/.vitepress/config.mts; then
+    report "website-docs vitepress repo anchor is not the fork"
+fi
+if git grep -n 'git clone https://github.com/Tencent/WeKnora' -- website-docs >&2; then
+    report "website-docs instructs cloning the upstream repository"
+fi
+
 exit "${fail}"
