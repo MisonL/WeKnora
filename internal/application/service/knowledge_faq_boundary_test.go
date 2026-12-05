@@ -21,13 +21,15 @@ import (
 // PostgreSQL, the marker-protocol compatibility that decides whether a
 // rollback mid-import is safe, and how much clock skew the freshness fence can
 // absorb. Everything is gated on disposable stores: the tests skip when
-// WEKNORA_TEST_POSTGRES_DSN / WEKNORA_TEST_REDIS_ADDR are absent.
+// WEKNORA_BOUNDARY_POSTGRES_DSN / WEKNORA_TEST_REDIS_ADDR are absent. The
+// Postgres gate uses its own variable because WEKNORA_TEST_POSTGRES_DSN is
+// already pinned to a shared CI database that these tests must not touch.
 
 func boundaryPostgres(t *testing.T) *gorm.DB {
 	t.Helper()
-	dsn := os.Getenv("WEKNORA_TEST_POSTGRES_DSN")
+	dsn := os.Getenv("WEKNORA_BOUNDARY_POSTGRES_DSN")
 	if dsn == "" {
-		t.Skip("WEKNORA_TEST_POSTGRES_DSN is not set")
+		t.Skip("WEKNORA_BOUNDARY_POSTGRES_DSN is not set")
 	}
 	require.Contains(t, dsn, "weknora_boundary_verify", "use the disposable boundary database")
 	config := &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)}
