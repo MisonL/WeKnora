@@ -15,7 +15,9 @@ cd "${repo_root}/docreader"
 uv sync --locked --no-dev
 uv run --with pip-licenses==5.0.0 pip-licenses --format=json --with-license-file --no-license-path > "${tmp}/licenses.json"
 
-python3 - "${tmp}/licenses.json" "${allowlist}" "${inventory}" <<'PY'
+# The checker resolves pip-licenses UNKNOWN entries through importlib.metadata,
+# so it must run inside the project environment (uv run), not system python3.
+uv run --with pip-licenses==5.0.0 python - "${tmp}/licenses.json" "${allowlist}" "${inventory}" <<'PY'
 import json
 import sys
 import importlib.metadata as importlib_metadata

@@ -149,8 +149,7 @@ Existing files are left untouched unless --force is passed.`,
 			"weknora skills install --dry-run --format json",
 			"weknora skills install --dir ~/.agents/skills --force",
 		},
-		Examples: []string{"weknora skills install --dry-run --format json", "weknora skills install --dir ~/.agents/skills --force"},
-		Output:   "envelope.data is {dir, installed:[paths], skills:[names]}",
+		Output: "envelope.data is {dir, installed:[paths], skills:[names]}",
 	})
 	return cmd
 }
