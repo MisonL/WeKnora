@@ -132,7 +132,7 @@ build_app_image() {
         --build-arg BUILD_TIME_ARG="$BUILD_TIME" \
         --build-arg WITH_ANYDOC=${WITH_ANYDOC:-1} \
         -f docker/Dockerfile.app \
-        -t ${IMAGE_OWNER}/weknora-app:latest \
+        -t "${IMAGE_OWNER}/weknora-app:latest" \
         .
     
     if [ $? -eq 0 ]; then
@@ -166,7 +166,7 @@ build_docreader_image() {
         --build-arg UPSTREAM_COMMIT_ARG="$UPSTREAM_COMMIT" \
         --build-arg COMMIT_ID_ARG="$COMMIT_ID" \
         -f docker/Dockerfile.docreader \
-        -t ${IMAGE_OWNER}/weknora-docreader:latest \
+        -t "${IMAGE_OWNER}/weknora-docreader:latest" \
         .
     
     if [ $? -eq 0 ]; then
@@ -200,7 +200,7 @@ build_frontend_image() {
         --build-arg NPM_REGISTRY="${NPM_REGISTRY:-https://registry.npmmirror.com}" \
         ${NODE_MAX_OLD_SPACE_SIZE:+--build-arg NODE_MAX_OLD_SPACE_SIZE="$NODE_MAX_OLD_SPACE_SIZE"} \
         -f frontend/Dockerfile \
-        -t ${IMAGE_OWNER}/weknora-ui:latest \
+        -t "${IMAGE_OWNER}/weknora-ui:latest" \
         frontend/
     
     if [ $? -eq 0 ]; then
@@ -225,8 +225,8 @@ build_sandbox_image() {
         --build-arg TARGETPLATFORM=$PLATFORM \
         -f docker/Dockerfile.sandbox \
         --target sandbox \
-        -t ${IMAGE_OWNER}/weknora-sandbox:latest \
-        -t ${IMAGE_OWNER}/weknora-sandbox:main \
+        -t "${IMAGE_OWNER}/weknora-sandbox:latest" \
+        -t "${IMAGE_OWNER}/weknora-sandbox:main" \
         .
 
     if [ $? -ne 0 ]; then
@@ -243,8 +243,8 @@ build_sandbox_image() {
         --build-arg TARGETPLATFORM=$PLATFORM \
         -f docker/Dockerfile.sandbox \
         --target cube \
-        -t ${IMAGE_OWNER}/weknora-sandbox:latest-cube \
-        -t ${IMAGE_OWNER}/weknora-sandbox:main-cube \
+        -t "${IMAGE_OWNER}/weknora-sandbox:latest-cube" \
+        -t "${IMAGE_OWNER}/weknora-sandbox:main-cube" \
         .
 
     if [ $? -ne 0 ]; then
@@ -261,8 +261,8 @@ build_sandbox_image() {
         --build-arg TARGETPLATFORM=$PLATFORM \
         -f docker/Dockerfile.sandbox \
         --target desktop \
-        -t ${IMAGE_OWNER}/weknora-sandbox:latest-desktop \
-        -t ${IMAGE_OWNER}/weknora-sandbox:main-desktop \
+        -t "${IMAGE_OWNER}/weknora-sandbox:latest-desktop" \
+        -t "${IMAGE_OWNER}/weknora-sandbox:main-desktop" \
         .
 
     if [ $? -ne 0 ]; then
@@ -277,8 +277,8 @@ build_sandbox_image() {
         --build-arg TARGETPLATFORM=$PLATFORM \
         -f docker/Dockerfile.sandbox \
         --target desktop-cube \
-        -t ${IMAGE_OWNER}/weknora-sandbox:latest-desktop-cube \
-        -t ${IMAGE_OWNER}/weknora-sandbox:main-desktop-cube \
+        -t "${IMAGE_OWNER}/weknora-sandbox:latest-desktop-cube" \
+        -t "${IMAGE_OWNER}/weknora-sandbox:main-desktop-cube" \
         .
 
     if [ $? -eq 0 ]; then
@@ -369,17 +369,17 @@ clean_images() {
     
     # 删除镜像
     log_info "删除本地镜像..."
-    docker rmi ${IMAGE_OWNER}/weknora-app:latest 2>/dev/null || true
-    docker rmi ${IMAGE_OWNER}/weknora-docreader:latest 2>/dev/null || true
-    docker rmi ${IMAGE_OWNER}/weknora-ui:latest 2>/dev/null || true
-    docker rmi ${IMAGE_OWNER}/weknora-sandbox:latest 2>/dev/null || true
-    docker rmi ${IMAGE_OWNER}/weknora-sandbox:latest-cube 2>/dev/null || true
-    docker rmi ${IMAGE_OWNER}/weknora-sandbox:latest-desktop 2>/dev/null || true
-    docker rmi ${IMAGE_OWNER}/weknora-sandbox:latest-desktop-cube 2>/dev/null || true
-    docker rmi ${IMAGE_OWNER}/weknora-sandbox:main 2>/dev/null || true
-    docker rmi ${IMAGE_OWNER}/weknora-sandbox:main-cube 2>/dev/null || true
-    docker rmi ${IMAGE_OWNER}/weknora-sandbox:main-desktop 2>/dev/null || true
-    docker rmi ${IMAGE_OWNER}/weknora-sandbox:main-desktop-cube 2>/dev/null || true
+    docker rmi "${IMAGE_OWNER}/weknora-app:latest" 2>/dev/null || true
+    docker rmi "${IMAGE_OWNER}/weknora-docreader:latest" 2>/dev/null || true
+    docker rmi "${IMAGE_OWNER}/weknora-ui:latest" 2>/dev/null || true
+    docker rmi "${IMAGE_OWNER}/weknora-sandbox:latest" 2>/dev/null || true
+    docker rmi "${IMAGE_OWNER}/weknora-sandbox:latest-cube" 2>/dev/null || true
+    docker rmi "${IMAGE_OWNER}/weknora-sandbox:latest-desktop" 2>/dev/null || true
+    docker rmi "${IMAGE_OWNER}/weknora-sandbox:latest-desktop-cube" 2>/dev/null || true
+    docker rmi "${IMAGE_OWNER}/weknora-sandbox:main" 2>/dev/null || true
+    docker rmi "${IMAGE_OWNER}/weknora-sandbox:main-cube" 2>/dev/null || true
+    docker rmi "${IMAGE_OWNER}/weknora-sandbox:main-desktop" 2>/dev/null || true
+    docker rmi "${IMAGE_OWNER}/weknora-sandbox:main-desktop-cube" 2>/dev/null || true
     
     docker image prune -f
     

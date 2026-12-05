@@ -194,6 +194,9 @@ echo "[prepare]   -> WEKNORA_OWNER=${WEKNORA_OWNER}"
 # 上游, 无论 ref 是什么都拒绝。判定对 ref/owner/repo 做小写归一, 不接受大小写变体绕过。
 ref_lc="$(printf '%s' "${WEKNORA_REF}" | tr '[:upper:]' '[:lower:]')"
 owner_lc="$(printf '%s' "${WEKNORA_OWNER}" | tr '[:upper:]' '[:lower:]')"
+# docker.io/index.docker.io 是默认 registry 的显式写法, 与裸 namespace 等价, 归一后再比对。
+owner_lc="${owner_lc#docker.io/}"
+owner_lc="${owner_lc#index.docker.io/}"
 repo_lc="$(printf '%s' "${WEKNORA_REPO}" | tr '[:upper:]' '[:lower:]')"
 fork_repo=0
 case "${repo_lc}" in
