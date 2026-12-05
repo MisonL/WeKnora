@@ -11,5 +11,12 @@ Python Software Foundation
 CC0
 Unlicense
 Zlib
+LGPL
 LGPL-2.1
 LGPL-3.0
+# Explicit copyleft exception, scoped to this exact long-form string:
+# ebooklib (EPUB parsing in docreader, parser/epub_parser.py) is AGPL-3.0+.
+# WeKnora-Plus is MIT and the docreader source ships in this repository, so
+# the AGPL source-availability obligation is satisfied from the same tree.
+# Any other AGPL/GPL package still fails the guard unless listed here.
+GNU Affero General Public License v3

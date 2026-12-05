@@ -216,38 +216,44 @@ func checkUpdate(ctx context.Context, currentVersion string, showUpToDate bool, 
 		latestVersion := normalizeReleaseTag(release.TagName)
 
 		if isNewerRelease(latestVersion, currentVersion) {
-				assetURL, assetName := findBestAsset(release.Assets, runtime.GOOS, runtime.GOARCH)
+			assetURL, assetName := findBestAsset(release.Assets, runtime.GOOS, runtime.GOARCH)
 
-				if autoDownload && assetURL != "" {
-					// Silent download in background
-					downloadAndInstall(ctx, assetURL, assetName, currentVersion, latestVersion, true)
-					return
-				}
-
-				msg := fmt.Sprintf("A new version of WeKnora-Plus Lite is available!\n\nCurrent version: %s\nLatest version: %s\n\nWould you like to download it now?", currentVersion, latestVersion)
-				choice, _ := wailsruntime.MessageDialog(ctx, wailsruntime.MessageDialogOptions{
-					Type:          wailsruntime.InfoDialog,
-					Title:         "Update Available",
-					Message:       msg,
-					Buttons:       []string{"Download", "Cancel"},
-					DefaultButton: "Download",
-				})
-				if choice == "Download" {
-					if assetURL != "" {
-						downloadAndInstall(ctx, assetURL, assetName, currentVersion, latestVersion, false)
-					} else {
-						// Fallback to opening the release page if no specific asset is found
-						wailsruntime.BrowserOpenURL(ctx, release.HTMLURL)
-					}
-				}
+			if autoDownload && assetURL != "" {
+				// Silent download in background
+				downloadAndInstall(ctx, assetURL, assetName, currentVersion, latestVersion, true)
 				return
+			}
+
+			msg := fmt.Sprintf(
+				"A new version of WeKnora-Plus Lite is available!\n\n"+
+					"Current version: %s\nLatest version: %s\n\n"+
+					"Would you like to download it now?",
+				currentVersion, latestVersion)
+			choice, _ := wailsruntime.MessageDialog(ctx, wailsruntime.MessageDialogOptions{
+				Type:          wailsruntime.InfoDialog,
+				Title:         "Update Available",
+				Message:       msg,
+				Buttons:       []string{"Download", "Cancel"},
+				DefaultButton: "Download",
+			})
+			if choice == "Download" {
+				if assetURL != "" {
+					downloadAndInstall(ctx, assetURL, assetName, currentVersion, latestVersion, false)
+				} else {
+					// Fallback to opening the release page if no specific asset is found
+					wailsruntime.BrowserOpenURL(ctx, release.HTMLURL)
+				}
+			}
+			return
 		}
 
 		if showUpToDate {
 			wailsruntime.MessageDialog(ctx, wailsruntime.MessageDialogOptions{
-				Type:          wailsruntime.InfoDialog,
-				Title:         "Up to Date",
-				Message:       fmt.Sprintf("You are using the latest version of WeKnora-Plus Lite.\n\nCurrent version: %s", currentVersion),
+				Type:  wailsruntime.InfoDialog,
+				Title: "Up to Date",
+				Message: fmt.Sprintf(
+					"You are using the latest version of WeKnora-Plus Lite.\n\n"+
+						"Current version: %s", currentVersion),
 				Buttons:       []string{"OK"},
 				DefaultButton: "OK",
 			})
@@ -382,9 +388,12 @@ func downloadAndInstall(ctx context.Context, url string, filename string, curren
 
 		// Prompt user to restart
 		choice, _ := wailsruntime.MessageDialog(ctx, wailsruntime.MessageDialogOptions{
-			Type:          wailsruntime.InfoDialog,
-			Title:         "Update Ready",
-			Message:       fmt.Sprintf("WeKnora-Plus Lite %s has been downloaded successfully.\n\nWould you like to restart and install the new version now?", latestVersion),
+			Type:  wailsruntime.InfoDialog,
+			Title: "Update Ready",
+			Message: fmt.Sprintf(
+				"WeKnora-Plus Lite %s has been downloaded successfully.\n\n"+
+					"Would you like to restart and install the new version now?",
+				latestVersion),
 			Buttons:       []string{"Restart Now", "Later"},
 			DefaultButton: "Restart Now",
 		})
