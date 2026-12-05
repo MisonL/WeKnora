@@ -72,7 +72,8 @@ pip install tencent-weknora-mcp
 uvx --from tencent-weknora-mcp weknora-mcp-server
 ```
 
-> 官方 PyPI 包名为 **`tencent-weknora-mcp`**（Tencent/WeKnora 维护，Trusted Publishing 发布）。
+> PyPI 包名为 **`tencent-weknora-mcp`**（沿用历史包名，不随 fork 更名）。
+> 本仓库是 WeKnora-Plus 社区 fork，**不会**从 fork 向 PyPI 发布该包；PyPI 上的发行仍由上游 Tencent/WeKnora 的 CI 发布。
 > 旧社区包 `weknora-mcp` 请不要再使用。
 > 安装后命令行入口仍为 `weknora-mcp-server` / `weknora-server`。
 

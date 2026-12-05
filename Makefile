@@ -13,9 +13,9 @@ help:
 	@echo "  clean             清理构建文件"
 	@echo ""
 	@echo "Docker 命令:"
-	@echo "  docker-build-app       构建应用 Docker 镜像 (wechatopenai/weknora-app)"
-	@echo "  docker-build-docreader 构建文档读取器镜像 (wechatopenai/weknora-docreader)"
-	@echo "  docker-build-frontend  构建前端镜像 (wechatopenai/weknora-ui)"
+	@echo "  docker-build-app       构建应用 Docker 镜像 ($(IMAGE_OWNER)/weknora-app)"
+	@echo "  docker-build-docreader 构建文档读取器镜像 ($(IMAGE_OWNER)/weknora-docreader)"
+	@echo "  docker-build-frontend  构建前端镜像 ($(IMAGE_OWNER)/weknora-ui)"
 	@echo "  docker-build-all       构建所有 Docker 镜像"
 	@echo "  docker-run            运行 Docker 容器"
 	@echo "  docker-stop           停止 Docker 容器"
@@ -78,7 +78,8 @@ BINARY_NAME=WeKnora
 MAIN_PATH=./cmd/server
 
 # Docker related variables
-DOCKER_IMAGE=wechatopenai/weknora-app
+IMAGE_OWNER ?= wechatopenai
+DOCKER_IMAGE=$(IMAGE_OWNER)/weknora-app
 DOCKER_TAG=latest
 
 # Platform detection
@@ -159,7 +160,7 @@ docker-build-docreader:
 		--build-arg UPSTREAM_VERSION_ARG="$$UPSTREAM_VERSION" \
 		--build-arg UPSTREAM_COMMIT_ARG="$$UPSTREAM_COMMIT" \
 		--build-arg COMMIT_ID_ARG="$$COMMIT_ID" \
-		-f docker/Dockerfile.docreader -t wechatopenai/weknora-docreader:latest .
+		-f docker/Dockerfile.docreader -t $(IMAGE_OWNER)/weknora-docreader:latest .
 
 # Build frontend Docker image (multi-stage: npm runs inside the builder stage)
 docker-build-frontend:
@@ -173,7 +174,7 @@ docker-build-frontend:
 		--build-arg UPSTREAM_VERSION_ARG="$$UPSTREAM_VERSION" \
 		--build-arg UPSTREAM_COMMIT_ARG="$$UPSTREAM_COMMIT" \
 		--build-arg COMMIT_ID_ARG="$$COMMIT_ID" \
-		-f frontend/Dockerfile -t wechatopenai/weknora-ui:latest frontend/
+		-f frontend/Dockerfile -t $(IMAGE_OWNER)/weknora-ui:latest frontend/
 
 # Build all Docker images
 docker-build-all: docker-build-app docker-build-docreader docker-build-frontend

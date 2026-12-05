@@ -272,7 +272,8 @@ python test_module.py            # 运行测试
 ---
 
 **项目状态**: ✅ 完成并可投入使用
-**项目仓库**: https://github.com/Tencent/WeKnora/tree/main/mcp-server
+**项目仓库**: https://github.com/MisonL/WeKnora-Plus/tree/main/mcp-server
+**上游来源**: https://github.com/Tencent/WeKnora/tree/main/mcp-server
 **PyPI 包名**: `tencent-weknora-mcp`
 **最后更新**: 2025年10月
 **版本**: 1.0.0
