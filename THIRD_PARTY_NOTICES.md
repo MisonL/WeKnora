@@ -165,6 +165,27 @@ declaration.
 - Copyright: Stuart Knightley and contributors.
 - Corresponding source: [GitHub](https://github.com/Stuk/jszip).
 
+### EbookLib
+
+- Component: `EbookLib`, version `0.20` (Python package, docreader service;
+  pinned by `docreader/uv.lock`).
+- Used by the docreader EPUB parser (`docreader/parser/epub_parser.py`) to read
+  navigation and spine data; a ZIP fallback covers files it cannot open.
+- License: GNU Affero General Public License v3.0 or later (AGPL-3.0-or-later),
+  reproduced in
+  [`licenses/ebooklib-AGPL-3.0.txt`](licenses/ebooklib-AGPL-3.0.txt). This
+  component is the reason `licenses/python-allowlist.txt` carries a
+  package-scoped AGPL exception: the exception matches only EbookLib, and any
+  other package reporting the same license text still fails the gate.
+- Copyright: Ankush Shah and the EbookLib contributors.
+- Modifications by WeKnora: none. The docreader imports the published package
+  unmodified.
+- Corresponding source: the exact 0.20 release is available from
+  [PyPI](https://pypi.org/project/EbookLib/0.20/) and the
+  [upstream repository](https://github.com/aerkalov/ebooklib). Possession of
+  the WeKnora-Plus application sources does not by itself satisfy the AGPL
+  source obligation for this component; use the release above for that.
+
 ### Dependency inventories
 
 - Frontend production licenses are checked by

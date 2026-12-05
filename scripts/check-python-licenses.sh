@@ -23,15 +23,27 @@ import sys
 import importlib.metadata as importlib_metadata
 
 licenses_path, allowlist_path, inventory_path = sys.argv[1:4]
-allowed = [
-    line.strip().lower()
-    for line in open(allowlist_path, encoding='utf-8')
-    if line.strip() and not line.strip().startswith('#')
-]
-# Tokens from allowlist entries that name a GPL/AGPL family. A copyleft license
-# must match one of these long-form tokens (not a generic family like LGPL) to
-# pass the GPL guard, so listed exceptions never whitelist the whole family.
-copyleft_tokens = [t for t in allowed if ('affero' in t or 'agpl' in t or 'general public license' in t) and 'lesser' not in t]
+# Allowlist entries are either generic license-family tokens (case-insensitive
+# substrings) or package-scoped copyleft exceptions written as
+# "pkg:<package>=<license token>". A package-scoped exception only matches the
+# named package with that token; the same license text on any other package
+# still fails the copyleft guard.
+allowed = []
+package_exceptions = {}
+for raw in open(allowlist_path, encoding='utf-8'):
+    line = raw.strip()
+    if not line or line.startswith('#'):
+        continue
+    if line.lower().startswith('pkg:'):
+        package, _, token = line[4:].partition('=')
+        if package.strip() and token.strip():
+            package_exceptions[package.strip().lower()] = token.strip().lower()
+        continue
+    allowed.append(line.lower())
+
+
+def is_lgpl(lowered):
+    return 'lgpl' in lowered or 'lesser general public license' in lowered
 
 
 def resolve_metadata_license(name):
@@ -94,10 +106,12 @@ for entry in entries:
     if not license_text:
         failures.append(f'{name}@{version}: missing license')
         continue
-    if 'gpl' in lowered and 'lgpl' not in lowered and not any(t in lowered for t in copyleft_tokens):
+    exception_token = package_exceptions.get(name.strip().lower(), '')
+    exception_matches = bool(exception_token and exception_token in lowered)
+    if 'gpl' in lowered and not is_lgpl(lowered) and not exception_matches:
         failures.append(f'{name}@{version}: {display_text}')
         continue
-    if not any(token in lowered for token in allowed):
+    if not exception_matches and not any(token in lowered for token in allowed):
         failures.append(f'{name}@{version}: {display_text}')
         continue
 
