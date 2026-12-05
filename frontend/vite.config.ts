@@ -12,7 +12,7 @@ const __dirname = dirname(fileURLToPath(import.meta.url))
 const require = createRequire(import.meta.url)
 
 const pkg = require('./package.json') as { version?: string }
-const FRONTEND_VERSION = pkg.version ?? 'unknown'
+const FRONTEND_VERSION = process.env.VITE_FRONTEND_VERSION || pkg.version || 'unknown'
 
 function resolveFrontendCommit(): string {
   const fromEnv = process.env.VITE_FRONTEND_COMMIT || process.env.GITHUB_SHA

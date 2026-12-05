@@ -2,6 +2,16 @@
 
 All notable changes to this project will be documented in this file.
 
+## [WeKnora-Plus r34] - 2026-12-04
+
+### Changed
+
+- **Fork renamed to WeKnora-Plus** — the public fork, repository links, UI/desktop titles, CLI help, Helm metadata, cloud-image default source and package metadata now use WeKnora-Plus. Nora remains the internal deployment name (`/opt/nora`, `nora.qdama.cn`, compose project `nora`, `NORA_IMAGE_TAG`); the Go module, `weknora` command, chart name, image repository names and database/container names are unchanged.
+- **Single release identity** — `VERSION` stays the upstream baseline, `UPSTREAM_COMMIT` records the baseline commit, and `RELEASE_TAG` records the fork tag. Builds inject the full `weknora-plus-v0.9.1-r34` tag, the `0.9.1-r34` release version, the upstream version/commit and the full 40-character commit SHA into `/system/info`, OCI labels and frontend version display. `scripts/validate-release.sh` checks tag grammar, rN monotonicity, `RELEASE_TAG`/`VERSION` consistency, the release ledger and migration diffs.
+- **Release automation** — Docker image and Lite/desktop workflows trigger on `weknora-plus-v*`; release tags produce the matching image tag and `latest`, while rc tags only produce candidates and real tags publish GitHub Releases. The desktop updater reads fork releases and compares upstream `X.Y.Z` plus the rN sequence, so `0.9.1` upgrades to `0.9.1-r34`; clients older than r34 need one manual download.
+- **License bundle** — added the root `NOTICE` (WeKnora-Plus contributors), included it in app/Lite/desktop bundles, copied the bundle into the UI (`/licenses/`) and docreader (`/app/licenses/`) images, and added OCI `licenses=MIT`. npm and docreader Python dependency licenses are checked against allowlists; jszip uses its MIT option.
+- **Deployment defaults** — `deploy/nora` defaults to `weknora-plus-v0.9.1-r34`; Helm keeps upstream defaults and ships `helm/values-weknora-plus.yaml.example` for fork images; cloud-image downloads the fork source. r34 has no database migrations.
+
 ## [Unreleased]
 
 ### Known Issues

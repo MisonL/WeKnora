@@ -1,12 +1,12 @@
 {
     "swagger": "2.0",
     "info": {
-        "description": "WeKnora 知识库管理系统 API 文档",
-        "title": "WeKnora API",
+        "description": "WeKnora-Plus 知识库管理系统 API 文档",
+        "title": "WeKnora-Plus API",
         "termsOfService": "http://swagger.io/terms/",
         "contact": {
-            "name": "WeKnora Github",
-            "url": "https://github.com/Tencent/WeKnora"
+            "name": "WeKnora-Plus contributors",
+            "url": "https://github.com/MisonL/WeKnora-Plus"
         },
         "version": "1.0"
     },
@@ -40560,8 +40560,20 @@
                     "type": "boolean",
                     "x-agent": true
                 },
+                "release_tag": {
+                    "type": "string",
+                    "x-agent": true
+                },
                 "started_at": {
                     "description": "StartedAt is the server process boot time (RFC3339, UTC).",
+                    "type": "string",
+                    "x-agent": true
+                },
+                "upstream_commit": {
+                    "type": "string",
+                    "x-agent": true
+                },
+                "upstream_version": {
                     "type": "string",
                     "x-agent": true
                 },

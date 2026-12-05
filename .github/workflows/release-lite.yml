@@ -1,13 +1,13 @@
 name: Release Lite Binaries
 
 on:
-  # push:
-  #   tags:
-  #     - "v*"
+  push:
+    tags:
+      - "weknora-plus-v*"
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag (e.g. v0.2.0)"
+        description: "Release tag (e.g. weknora-plus-v0.9.1-r34)"
         required: true
 
 concurrency:
@@ -15,7 +15,7 @@ concurrency:
   cancel-in-progress: true
 
 permissions:
-  contents: write
+  contents: read
 
 env:
   GO_VERSION: "1.26"
@@ -23,11 +23,31 @@ env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
 
 jobs:
-  # ── 1. Build frontend once, share as artifact (for Web CLI) ──
-  build-frontend:
+  validate:
+    if: ${{ !contains(inputs.tag || github.ref_name, '-rc.') }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+          fetch-depth: 0
+          fetch-tags: true
+
+      - name: Validate release identity
+        env:
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: bash scripts/validate-release.sh --tag "$TAG"
+
+  # ── 1. Build frontend once, share as artifact (for Web CLI) ──
+  build-frontend:
+    needs: validate
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+          fetch-depth: 0
+          fetch-tags: true
 
       - uses: actions/setup-node@v6
         with:
@@ -38,8 +58,17 @@ jobs:
       - name: Build frontend
         working-directory: frontend
         run: |
-          npm ci
-          npm run build
+          set -euo pipefail
+          RELEASE_VERSION="$(tr -d '\n\r' < ../RELEASE_TAG)"
+          RELEASE_VERSION="${RELEASE_VERSION#weknora-plus-v}"
+          COMMIT_ID="$(git -C .. rev-parse HEAD)"
+          VITE_FRONTEND_VERSION="${RELEASE_VERSION}" \
+          VITE_FRONTEND_COMMIT="${COMMIT_ID}" \
+            npm ci
+          VITE_FRONTEND_VERSION="${RELEASE_VERSION}" \
+          VITE_FRONTEND_COMMIT="${COMMIT_ID}" \
+            npm run build
+          grep -rq "${RELEASE_VERSION}" dist/assets || { echo "frontend version not injected" >&2; exit 1; }
 
       - uses: actions/upload-artifact@v7
         with:
@@ -48,8 +77,8 @@ jobs:
           retention-days: 1
 
   # ── 2a. Build Web CLI binary per platform (native CGO) ──
-  build-binary:
-    needs: build-frontend
+  build-cli:
+    needs: validate
     strategy:
       fail-fast: false
       matrix:
@@ -60,10 +89,106 @@ jobs:
           - os: ubuntu-24.04-arm
             goos: linux
             goarch: arm64
-          - os: macos-14
+          - os: macos-latest
             goos: darwin
             goarch: amd64
-          - os: macos-14
+          - os: macos-latest
+            goos: darwin
+            goarch: arm64
+          - os: windows-latest
+            goos: windows
+            goarch: amd64
+          - os: windows-latest
+            goos: windows
+            goarch: arm64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+          fetch-depth: 0
+          fetch-tags: true
+
+      - uses: actions/setup-go@v6
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: true
+          cache-dependency-path: cli/go.sum
+
+      - name: Resolve version
+        id: ver
+        shell: bash
+        env:
+          TAG_INPUT: ${{ inputs.tag || github.ref_name }}
+        run: |
+          TAG="$TAG_INPUT"
+          VERSION="${TAG#weknora-plus-v}"
+          echo "release_tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+
+      - name: Build CLI archive
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAG="${{ steps.ver.outputs.release_tag }}"
+          GOOS="${{ matrix.goos }}"
+          GOARCH="${{ matrix.goarch }}"
+          NAME="weknora-cli_${TAG}_${GOOS}_${GOARCH}"
+          mkdir -p "$NAME" out
+          VERSION="${TAG#weknora-plus-v}"
+          COMMIT="$(git rev-parse HEAD)"
+          DATE="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          LDFLAGS="-s -w -X github.com/Tencent/WeKnora/cli/internal/build.Version=${VERSION} -X github.com/Tencent/WeKnora/cli/internal/build.Commit=${COMMIT} -X github.com/Tencent/WeKnora/cli/internal/build.Date=${DATE}"
+          if [ "$GOOS" = windows ]; then
+            BINARY_NAME="weknora.exe"
+          else
+            BINARY_NAME="weknora"
+          fi
+          (cd cli && CGO_ENABLED=0 GOOS="$GOOS" GOARCH="$GOARCH" go build -ldflags="$LDFLAGS" -o "../$NAME/$BINARY_NAME" .)
+          cp LICENSE NOTICE THIRD_PARTY_NOTICES.md README.md "$NAME/"
+          cp scripts/install.sh scripts/install.ps1 "$NAME/"
+          if [ "$GOOS" = windows ]; then
+            NAME="$NAME" powershell -NoProfile -Command 'Compress-Archive -Path $env:NAME -DestinationPath ("out/" + $env:NAME + ".zip")'
+          else
+            tar -czf "out/$NAME.tar.gz" "$NAME"
+          fi
+          # Canonical sidecar: "<64-hex>  <basename>" with no path or "*"
+          # prefix. Installers parse exactly that shape on every platform.
+          (
+            cd out
+            for f in "$NAME.tar.gz" "$NAME.zip"; do
+              [ -f "$f" ] || continue
+              if command -v sha256sum >/dev/null 2>&1; then
+                h="$(sha256sum "$f" | awk '{print $1}')"
+              else
+                h="$(shasum -a 256 "$f" | awk '{print $1}')"
+              fi
+              printf '%s  %s\n' "$h" "$(basename "$f")"
+            done > "$NAME.sha256"
+          )
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: cli-${{ matrix.goos }}-${{ matrix.goarch }}
+          path: out/weknora-cli_*
+          retention-days: 7
+
+  build-binary:
+    needs: [validate, build-frontend, build-cli]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            goos: linux
+            goarch: amd64
+          - os: ubuntu-24.04-arm
+            goos: linux
+            goarch: arm64
+          - os: macos-latest
+            goos: darwin
+            goarch: amd64
+          - os: macos-latest
             goos: darwin
             goarch: arm64
     runs-on: ${{ matrix.os }}
@@ -71,6 +196,10 @@ jobs:
       CGO_ENABLED: 1
     steps:
       - uses: actions/checkout@v6
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+          fetch-depth: 0
+          fetch-tags: true
 
       - uses: actions/setup-go@v6
         with:
@@ -79,17 +208,23 @@ jobs:
 
       - uses: actions/download-artifact@v8
         with:
+          pattern: cli-*
+          merge-multiple: true
+          path: cli-release/
+
+      - uses: actions/download-artifact@v8
+        with:
           name: frontend-dist
           path: web/
 
       - name: Resolve version
         id: ver
+        env:
+          TAG_INPUT: ${{ inputs.tag || github.ref_name }}
         run: |
-          if [ -n "${{ inputs.tag }}" ]; then
-            VERSION="${{ inputs.tag }}"
-          else
-            VERSION="${GITHUB_REF#refs/tags/}"
-          fi
+          TAG="$TAG_INPUT"
+          VERSION="${TAG#weknora-plus-v}"
+          echo "release_tag=${TAG}" >> "$GITHUB_OUTPUT"
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
           echo "Building ${VERSION} for ${{ matrix.goos }}/${{ matrix.goarch }}"
 
@@ -141,15 +276,15 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: macos-14
+          - os: macos-latest
             platform: darwin/universal
             arch_label: macOS_universal
             artifact_name: desktop-macos-universal
-          - os: macos-14
+          - os: macos-latest
             platform: darwin/amd64
             arch_label: macOS_amd64
             artifact_name: desktop-macos-amd64
-          - os: macos-14
+          - os: macos-latest
             platform: darwin/arm64
             arch_label: macOS_arm64
             artifact_name: desktop-macos-arm64
@@ -166,6 +301,10 @@ jobs:
       CGO_ENABLED: 1
     steps:
       - uses: actions/checkout@v6
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+          fetch-depth: 0
+          fetch-tags: true
 
       - uses: actions/setup-go@v6
         with:
@@ -191,15 +330,31 @@ jobs:
         if: runner.os == 'Windows'
         run: choco install nsis -y
 
+      # The sqlite-vec C shim includes <sqlite3.h>; Windows runners have no
+      # system SQLite headers. Reuse the amalgamation header that
+      # mattn/go-sqlite3 compiles into the same binary so the declarations
+      # match the linked symbols; a vcpkg DLL header declares __imp_sqlite3_*
+      # and fails to link against the statically compiled amalgamation.
+      - name: Prepare SQLite header (Windows)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          go mod download github.com/mattn/go-sqlite3
+          HDR_DIR="${RUNNER_TEMP}/sqlite-headers"
+          mkdir -p "$HDR_DIR"
+          HDR="$(ls "$(go env GOMODCACHE)"/github.com/mattn/go-sqlite3@*/sqlite3-binding.h | head -1)"
+          cp "$HDR" "$HDR_DIR/sqlite3.h"
+          echo "SQLITE_INCLUDE_DIR=${HDR_DIR//\\//}" >> "$GITHUB_ENV"
+
       - name: Resolve version
         id: ver
         shell: bash
+        env:
+          TAG_INPUT: ${{ inputs.tag || github.ref_name }}
         run: |
-          if [ -n "${{ inputs.tag }}" ]; then
-            VERSION="${{ inputs.tag }}"
-          else
-            VERSION="${GITHUB_REF#refs/tags/}"
-          fi
+          TAG="$TAG_INPUT"
+          VERSION="${TAG#weknora-plus-v}"
+          echo "release_tag=${TAG}" >> "$GITHUB_OUTPUT"
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
 
       - name: Pre-compile Go packages (Windows)
@@ -207,7 +362,7 @@ jobs:
         shell: bash
         run: |
           export GOLANG_PROTOBUF_REGISTRATION_CONFLICT=warn
-          export CGO_CFLAGS="-Wno-deprecated-declarations"
+          export CGO_CFLAGS="-Wno-deprecated-declarations -I${SQLITE_INCLUDE_DIR}"
           cd cmd/desktop
           go build -p 1 -buildvcs=false -tags "desktop,sqlite_fts5,production" -o _prebuild_tmp.exe . || true
           rm -f _prebuild_tmp.exe
@@ -218,8 +373,13 @@ jobs:
           export EDITION=lite
           export GOLANG_PROTOBUF_REGISTRATION_CONFLICT=warn
           eval "$(./scripts/get_version.sh env)"
+          export VITE_FRONTEND_VERSION="${RELEASE_VERSION}"
+          export VITE_FRONTEND_COMMIT="${COMMIT_ID}"
           LDFLAGS="$(./scripts/get_version.sh ldflags) -X 'google.golang.org/protobuf/reflect/protoregistry.conflictPolicy=warn'"
           export CGO_CFLAGS="-Wno-deprecated-declarations"
+          if [ "${{ runner.os }}" = "Windows" ]; then
+            export CGO_CFLAGS="${CGO_CFLAGS} -I${SQLITE_INCLUDE_DIR}"
+          fi
 
           BUILD_TAGS="sqlite_fts5"
           NSIS_FLAG=""
@@ -323,10 +483,16 @@ jobs:
 
   # ── 3. Create GitHub Release ──
   release:
-    needs: [build-binary, build-desktop-app]
+    needs: [validate, build-binary, build-desktop-app]
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v6
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+          fetch-depth: 0
+          fetch-tags: true
 
       - uses: actions/download-artifact@v8
         with:
@@ -338,21 +504,39 @@ jobs:
           pattern: desktop-*
           merge-multiple: true
 
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: cli-*
+          merge-multiple: true
+          path: cli-release/
+
+      - name: Stage CLI release assets
+        run: |
+          set -euo pipefail
+          cp cli-release/weknora-cli_* .
+          cp scripts/install.sh scripts/install.ps1 .
+          test -n "$(ls weknora-cli_*.sha256 2>/dev/null)"
+
       - name: Resolve version
         id: ver
+        env:
+          TAG_INPUT: ${{ inputs.tag || github.ref_name }}
         run: |
-          if [ -n "${{ inputs.tag }}" ]; then
-            VERSION="${{ inputs.tag }}"
-          else
-            VERSION="${GITHUB_REF#refs/tags/}"
-          fi
+          TAG="$TAG_INPUT"
+          VERSION="${TAG#weknora-plus-v}"
+          echo "release_tag=${TAG}" >> "$GITHUB_OUTPUT"
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
 
       - name: Generate release notes
         id: notes
         run: |
           cat > notes.md << 'NOTES'
-          ## WeKnora Lite ${{ steps.ver.outputs.version }}
+          ## WeKnora-Plus Lite ${{ steps.ver.outputs.version }}
+
+          > This is a WeKnora-Plus release. Desktop clients older than r34 compare
+          > versions with plain semver and will not auto-detect r34; download this
+          > release once manually. Newer clients compare the upstream version and
+          > the rN sequence.
 
           ### Web CLI 版（命令行 / 服务器部署）
 
@@ -402,21 +586,35 @@ jobs:
           详细文档见 [LITE.md](docs/LITE.md)。
           NOTES
 
-      - name: Create release
+      - name: Create or update release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "${{ steps.ver.outputs.version }}" \
-            --title "WeKnora Lite ${{ steps.ver.outputs.version }}" \
-            --notes-file notes.md \
-            WeKnora-lite_*.tar.gz \
-            WeKnora-lite_*.tar.gz.sha256 \
-            WeKnora-Lite-App_* || true
+          TAG="${{ steps.ver.outputs.release_tag }}"
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" \
+              WeKnora-lite_*.tar.gz \
+              WeKnora-lite_*.tar.gz.sha256 \
+              WeKnora-Lite-App_* \
+              weknora-cli_* \
+              install.sh install.ps1 --clobber
+          else
+            gh release create "${TAG}" \
+              --title "WeKnora-Plus Lite ${{ steps.ver.outputs.version }}" \
+              --notes-file notes.md \
+              WeKnora-lite_*.tar.gz \
+              WeKnora-lite_*.tar.gz.sha256 \
+              WeKnora-Lite-App_* \
+              weknora-cli_* \
+              install.sh install.ps1
+          fi
 
   # ── 4. Update Homebrew Formula ──
   update-homebrew:
     needs: release
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v6
         with:
@@ -425,19 +623,19 @@ jobs:
 
       - name: Resolve version
         id: ver
+        env:
+          TAG_INPUT: ${{ inputs.tag || github.ref_name }}
         run: |
-          if [ -n "${{ inputs.tag }}" ]; then
-            VERSION="${{ inputs.tag }}"
-          else
-            VERSION="${GITHUB_REF#refs/tags/}"
-          fi
+          TAG="$TAG_INPUT"
+          VERSION="${TAG#weknora-plus-v}"
+          echo "release_tag=${TAG}" >> "$GITHUB_OUTPUT"
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
 
       - name: Wait for release assets to be available
         run: sleep 15
 
       - name: Update Formula
-        run: ./scripts/update-homebrew-formula.sh "${{ steps.ver.outputs.version }}"
+        run: ./scripts/update-homebrew-formula.sh "${{ steps.ver.outputs.release_tag }}"
 
       - name: Commit and push
         run: |

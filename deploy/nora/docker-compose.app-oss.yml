@@ -13,10 +13,10 @@ services:
   # app-only release made compose try to pull a weknora-ui:<tag> that was never
   # built, and the recreate failed with "image not found".
   app:
-    image: weknora-app:${NORA_IMAGE_TAG:-v0.9.1-oss-sts-r33}
+    image: weknora-app:${NORA_IMAGE_TAG:-weknora-plus-v0.9.1-r34}
     pull_policy: never
   frontend:
-    image: weknora-ui:${NORA_UI_IMAGE_TAG:-${NORA_IMAGE_TAG:-v0.9.1-oss-sts-r33}}
+    image: weknora-ui:${NORA_UI_IMAGE_TAG:-${NORA_IMAGE_TAG:-weknora-plus-v0.9.1-r34}}
     pull_policy: never
   # Production runs docreader under its own "v0.9.0" tag, not NORA_IMAGE_TAG.
   # The base compose leaves it on :latest, so without this pin a host without

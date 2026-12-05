@@ -1,3 +1,5 @@
+> **WeKnora-Plus is an unofficial community fork.** It is not affiliated with or endorsed by Tencent. Upstream documentation remains at https://weknora.weixin.qq.com/docs/; fork release notes and issues live in this repository.
+
 <p align="center">
   <a href="https://weknora.weixin.qq.com">
     <picture>
@@ -10,9 +12,9 @@
 <p align="center">
   <a href="https://weknora.weixin.qq.com"><img alt="Website" src="https://img.shields.io/badge/website-weknora.weixin.qq.com-b8863b?style=flat-square&labelColor=101f38"></a>
   <a href="https://weknora.weixin.qq.com/docs/"><img alt="Docs" src="https://img.shields.io/badge/docs-read-b8863b?style=flat-square&labelColor=101f38"></a>
-  <a href="./CHANGELOG.md"><img alt="Release" src="https://img.shields.io/badge/release-v0.9.1-b8863b?style=flat-square&labelColor=101f38"></a>
+  <a href="./CHANGELOG.md"><img alt="Release" src="https://img.shields.io/badge/release-r34-b8863b?style=flat-square&labelColor=101f38"></a>
   <a href="./LICENSE"><img alt="License" src="https://img.shields.io/badge/license-MIT-b8863b?style=flat-square&labelColor=101f38"></a>
-  <a href="https://github.com/Tencent/WeKnora/stargazers"><img alt="Stars" src="https://img.shields.io/github/stars/Tencent/WeKnora?style=flat-square&labelColor=101f38&color=b8863b"></a>
+  <a href="https://github.com/MisonL/WeKnora-Plus/stargazers"><img alt="Stars" src="https://img.shields.io/github/stars/MisonL/WeKnora-Plus?style=flat-square&labelColor=101f38&color=b8863b"></a>
   <br/>
   <a href="https://chatbot.weixin.qq.com"><img alt="WeChat Dialog Open Platform" src="https://img.shields.io/badge/WeChat_Dialog-Open_Platform-07c160?style=flat-square&labelColor=101f38&logo=wechat&logoColor=white"></a>
   <a href="https://chromewebstore.google.com/detail/jpemjbopikggjlmikmclgbmkhhopjdgd"><img alt="Chrome Extension" src="https://img.shields.io/badge/Chrome-extension-4285f4?style=flat-square&labelColor=101f38&logo=googlechrome&logoColor=white"></a>
@@ -35,12 +37,12 @@
 </p>
 
 <p align="center">
-  <a href="https://trendshift.io/repositories/15289"><img src="https://trendshift.io/api/badge/repositories/15289" alt="Tencent/WeKnora | Trendshift" width="220" height="48"/></a>
+  <a href="https://trendshift.io/repositories/15289"><img src="https://trendshift.io/api/badge/repositories/15289" alt="Tencent/WeKnora (upstream) | Trendshift" width="220" height="48"/></a>
 </p>
 
 ## Fork changes
 
-This is a fork of [Tencent/WeKnora](https://github.com/Tencent/WeKnora). Beyond upstream it carries the changes below, maintained as a standalone fork and merged forward from `upstream/main`; the current baseline is upstream commit `c3786353b` (2026-11-27), and [FORK.md](./FORK.md) records the branch, release and merge conventions. The only boundary is keeping the fork's own operational identifiers (hosts, accounts, buckets, roles) out of the tree — everything listed here is generic.
+This is a fork of [Tencent/WeKnora](https://github.com/Tencent/WeKnora). Beyond upstream it carries the changes below, maintained as a standalone fork and merged forward from `upstream/main`; the current baseline is upstream commit `2936e4404` (2026-12-03), and [FORK.md](./FORK.md) records the branch, release and merge conventions. The only boundary is keeping the fork's own operational identifiers (hosts, accounts, buckets, roles) out of the tree — everything listed here is generic.
 
 ### Added
 
@@ -160,8 +162,8 @@ Beyond the three modes:
 Requires [Docker](https://www.docker.com/), [Docker Compose](https://docs.docker.com/compose/) and [Git](https://git-scm.com/).
 
 ```bash
-git clone https://github.com/Tencent/WeKnora.git
-cd WeKnora
+git clone https://github.com/MisonL/WeKnora-Plus.git
+cd WeKnora-Plus
 cp .env.example .env    # Edit .env as needed, see comments in the file
 docker compose pull     # Pull the latest images
 docker compose up -d    # Start core services
@@ -479,7 +481,7 @@ The documentation site and product homepage are built from [`website-docs/`](./w
 
 ## Contributing
 
-Welcome to submit [Issues](https://github.com/Tencent/WeKnora/issues) or Pull Requests.
+Welcome to submit [Issues](https://github.com/MisonL/WeKnora-Plus/issues) or Pull Requests.
 
 - **Process:** Fork → Create branch → Commit changes → Open PR
 - **Standards:** Format code with `gofmt`, follow [Conventional Commits](https://www.conventionalcommits.org/) (`feat:` / `fix:` / `docs:` / `test:` / `refactor:`)
@@ -516,7 +518,7 @@ make test
 
 Thanks to everyone who has contributed:
 
-[![Contributors](https://contrib.rocks/image?repo=Tencent/WeKnora)](https://github.com/Tencent/WeKnora/graphs/contributors)
+[![Contributors](https://contrib.rocks/image?repo=MisonL/WeKnora-Plus)](https://github.com/MisonL/WeKnora-Plus/graphs/contributors)
 
 ## License
 

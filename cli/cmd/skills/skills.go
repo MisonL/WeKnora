@@ -83,7 +83,7 @@ func newCmdInstall() *cobra.Command {
 		Use:   "install",
 		Short: "Write the bundled Agent Skills to an agent's skills directory",
 		Long: `Write the embedded Agent Skills to disk so an agent (e.g. Claude Code) can
-load them. Defaults to ~/.claude/skills; override with --dir for other agents.
+load them. Defaults to ~/.agents/skills; override with --dir for other agents.
 Existing files are left untouched unless --force is passed.`,
 		Args: cobra.NoArgs,
 		RunE: func(c *cobra.Command, _ []string) error {
@@ -137,19 +137,24 @@ Existing files are left untouched unless --force is passed.`,
 			return nil
 		},
 	}
-	cmd.Flags().StringVar(&dir, "dir", "", "Target skills directory (default: ~/.claude/skills)")
+	cmd.Flags().StringVar(&dir, "dir", "", "Target skills directory (default: ~/.agents/skills)")
 	cmd.Flags().BoolVar(&force, "force", false, "Overwrite existing skill files")
 	cmdutil.AddFormatFlag(cmd, "dir", "installed", "skills")
 	cmdutil.AddDryRunFlag(cmd, &dryRun)
 	cmdutil.SetAgentHelp(cmd, cmdutil.AgentHelp{
-		UsedFor:  "write the bundled Agent Skills to an agent's skills directory (default ~/.claude/skills) so the agent can load them; --dry-run previews the file list",
-		Examples: []string{"weknora skills install --dry-run --format json", "weknora skills install --dir ~/.claude/skills --force"},
-		Output:   "envelope.data is {dir, installed:[paths], skills:[names]}",
+		UsedFor: "write the bundled Agent Skills to an agent's skills directory " +
+			"(default ~/.agents/skills) so the agent can load them; " +
+			"--dry-run previews the file list",
+		Examples: []string{
+			"weknora skills install --dry-run --format json",
+			"weknora skills install --dir ~/.agents/skills --force",
+		},
+		Output: "envelope.data is {dir, installed:[paths], skills:[names]}",
 	})
 	return cmd
 }
 
-// resolveDir returns the explicit --dir or the default ~/.claude/skills. A
+// resolveDir returns the explicit --dir or the default ~/.agents/skills. A
 // leading ~ in --dir is expanded to the home directory — otherwise a quoted
 // `--dir '~/foo'` (which the shell leaves literal) would create a bogus "~"
 // directory tree.
@@ -162,7 +167,7 @@ func resolveDir(dir string) (string, error) {
 		return "", cmdutil.NewError(cmdutil.CodeInputInvalidArgument,
 			"could not determine home directory; pass --dir explicitly")
 	}
-	return filepath.Join(home, ".claude", "skills"), nil
+	return filepath.Join(home, ".agents", "skills"), nil
 }
 
 // expandTilde resolves a leading "~" or "~/" path segment to the user's home

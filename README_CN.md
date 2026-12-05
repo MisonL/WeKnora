@@ -1,3 +1,5 @@
+> **WeKnora-Plus 是非官方社区分叉**，与腾讯无隶属或背书关系。上游文档仍见 https://weknora.weixin.qq.com/docs/；本分叉的发布说明与问题反馈在本仓库。
+
 <p align="center">
   <a href="https://weknora.weixin.qq.com">
     <picture>
@@ -10,9 +12,9 @@
 <p align="center">
   <a href="https://weknora.weixin.qq.com"><img alt="官方网站" src="https://img.shields.io/badge/官网-weknora.weixin.qq.com-b8863b?style=flat-square&labelColor=101f38"></a>
   <a href="https://weknora.weixin.qq.com/docs/"><img alt="产品文档" src="https://img.shields.io/badge/文档-阅读-b8863b?style=flat-square&labelColor=101f38"></a>
-  <a href="./CHANGELOG.md"><img alt="版本" src="https://img.shields.io/badge/release-v0.9.1-b8863b?style=flat-square&labelColor=101f38"></a>
+  <a href="./CHANGELOG.md"><img alt="版本" src="https://img.shields.io/badge/release-r34-b8863b?style=flat-square&labelColor=101f38"></a>
   <a href="./LICENSE"><img alt="许可证" src="https://img.shields.io/badge/license-MIT-b8863b?style=flat-square&labelColor=101f38"></a>
-  <a href="https://github.com/Tencent/WeKnora/stargazers"><img alt="Stars" src="https://img.shields.io/github/stars/Tencent/WeKnora?style=flat-square&labelColor=101f38&color=b8863b"></a>
+  <a href="https://github.com/MisonL/WeKnora-Plus/stargazers"><img alt="Stars" src="https://img.shields.io/github/stars/MisonL/WeKnora-Plus?style=flat-square&labelColor=101f38&color=b8863b"></a>
   <br/>
   <a href="https://chatbot.weixin.qq.com"><img alt="微信对话开放平台" src="https://img.shields.io/badge/微信对话-开放平台-07c160?style=flat-square&labelColor=101f38&logo=wechat&logoColor=white"></a>
   <a href="https://chromewebstore.google.com/detail/jpemjbopikggjlmikmclgbmkhhopjdgd"><img alt="Chrome 插件" src="https://img.shields.io/badge/Chrome-插件-4285f4?style=flat-square&labelColor=101f38&logo=googlechrome&logoColor=white"></a>
@@ -36,12 +38,12 @@
 </p>
 
 <p align="center">
-  <a href="https://trendshift.io/repositories/15289"><img src="https://trendshift.io/api/badge/repositories/15289" alt="Tencent/WeKnora | Trendshift" width="220" height="48"/></a>
+  <a href="https://trendshift.io/repositories/15289"><img src="https://trendshift.io/api/badge/repositories/15289" alt="Tencent/WeKnora (upstream) | Trendshift" width="220" height="48"/></a>
 </p>
 
 ## 分叉改动
 
-本仓库是 [Tencent/WeKnora](https://github.com/Tencent/WeKnora) 的分叉。在上游之外，本分叉包含下列改动，以独立分叉方式维护并定期从 `upstream/main` 合并；当前基线是上游提交 `c3786353b`（2026-11-27），分支、发布与合并约定见 [FORK.md](./FORK.md)。唯一的边界是：分叉自身的运营标识（主机、账号、桶、角色）不进入代码树，此处列出的内容都是通用的。
+本仓库是 [Tencent/WeKnora](https://github.com/Tencent/WeKnora) 的分叉。在上游之外，本分叉包含下列改动，以独立分叉方式维护并定期从 `upstream/main` 合并；当前基线是上游提交 `2936e4404`（2026-12-03），分支、发布与合并约定见 [FORK.md](./FORK.md)。唯一的边界是：分叉自身的运营标识（主机、账号、桶、角色）不进入代码树，此处列出的内容都是通用的。
 
 ### 新增功能
 
@@ -161,8 +163,8 @@ https://github.com/user-attachments/assets/de0e490a-e738-405e-bb3a-64b63edd7278
 需要 [Docker](https://www.docker.com/)、[Docker Compose](https://docs.docker.com/compose/) 与 [Git](https://git-scm.com/)。
 
 ```bash
-git clone https://github.com/Tencent/WeKnora.git
-cd WeKnora
+git clone https://github.com/MisonL/WeKnora-Plus.git
+cd WeKnora-Plus
 cp .env.example .env    # 按需编辑 .env，详见文件内注释
 docker compose pull     # 拉取最新镜像
 docker compose up -d    # 启动核心服务
@@ -480,7 +482,7 @@ make dev-frontend   # 启动前端（新终端）
 
 ## 贡献指南
 
-欢迎通过 [Issue](https://github.com/Tencent/WeKnora/issues) 反馈问题或提交 Pull Request。
+欢迎通过 [Issue](https://github.com/MisonL/WeKnora-Plus/issues) 反馈问题或提交 Pull Request。
 
 - **流程：** Fork → 新建分支 → 提交更改 → 创建 PR
 - **规范：** 使用 `gofmt` 格式化代码，遵循 [Conventional Commits](https://www.conventionalcommits.org/) 提交（`feat:` / `fix:` / `docs:` / `test:` / `refactor:`）
@@ -517,7 +519,7 @@ make test
 
 感谢所有贡献者：
 
-[![Contributors](https://contrib.rocks/image?repo=Tencent/WeKnora)](https://github.com/Tencent/WeKnora/graphs/contributors)
+[![Contributors](https://contrib.rocks/image?repo=MisonL/WeKnora-Plus)](https://github.com/MisonL/WeKnora-Plus/graphs/contributors)
 
 ## 许可证
 

@@ -30,6 +30,8 @@ func handleVersionArg(args []string, out io.Writer) bool {
 	if goVersion == "" || goVersion == "unknown" {
 		goVersion = runtime.Version()
 	}
-	fmt.Fprintf(out, "WeKnora %s\ncommit: %s\ngo: %s\n", handler.Version, handler.CommitID, goVersion)
+	_, _ = fmt.Fprintf(out, "WeKnora-Plus %s\nrelease: %s\nupstream: %s (%s)\ncommit: %s\ngo: %s\n",
+		handler.Version, handler.ReleaseTag, handler.UpstreamVersion, handler.UpstreamCommit,
+		handler.CommitID, goVersion)
 	return true
 }

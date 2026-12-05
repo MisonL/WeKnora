@@ -1,15 +1,17 @@
 apiVersion: v2
 name: weknora
 description: |
-  WeKnora - AI-powered Knowledge RAG Platform for building intelligent knowledge bases
-  with document parsing, vector search, and LLM integration.
+  WeKnora-Plus - AI-powered Knowledge RAG Platform for building intelligent
+  knowledge bases with document parsing, vector search, and LLM integration.
+  WeKnora-Plus is a community fork of Tencent/WeKnora.
 type: application
-version: 0.1.1
+version: 0.1.2
 appVersion: "v0.9.1"
 kubeVersion: ">=1.25.0-0"
-home: https://github.com/Tencent/WeKnora
+home: https://github.com/MisonL/WeKnora-Plus
 icon: https://raw.githubusercontent.com/Tencent/WeKnora/main/docs/images/logo.png
 sources:
+  - https://github.com/MisonL/WeKnora-Plus
   - https://github.com/Tencent/WeKnora
 keywords:
   - ai
@@ -20,7 +22,8 @@ keywords:
   - vector-search
   - chatbot
 maintainers:
-  - name: WeKnora Community
-    url: https://github.com/Tencent/WeKnora
+  - name: WeKnora-Plus contributors
+    url: https://github.com/MisonL/WeKnora-Plus
 annotations:
   artifacthub.io/license: MIT
+  weknora.io/upstream-version: "0.9.1"

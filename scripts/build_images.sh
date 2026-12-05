@@ -15,6 +15,9 @@ PROJECT_ROOT="$( cd "$SCRIPT_DIR/.." && pwd )"
 # 启用 BuildKit
 export DOCKER_BUILDKIT=1
 
+# 镜像命名空间；fork 构建请设成你自己推送镜像的 namespace（默认沿用上游 wechatopenai）。
+IMAGE_OWNER="${WEKNORA_OWNER:-wechatopenai}"
+
 # 版本信息
 VERSION="1.0.0"
 SCRIPT_NAME=$(basename "$0")
@@ -97,24 +100,11 @@ check_platform() {
 
 # 获取版本信息
 get_version_info() {
-    # 从VERSION文件获取版本号
-    if [ -f "VERSION" ]; then
-        VERSION=$(cat VERSION | tr -d '\n\r')
-    else
-        VERSION="unknown"
-    fi
-    
-    # 获取commit ID
-    if command -v git >/dev/null 2>&1; then
-        COMMIT_ID=$(git rev-parse --short HEAD 2>/dev/null || echo "unknown")
-    else
-        COMMIT_ID="unknown"
-    fi
-    
-    # 获取构建时间
-    BUILD_TIME=$(date -u '+%Y-%m-%d %H:%M:%S UTC')
-    
-    log_info "版本信息: $VERSION"
+    # Single source of truth: upstream baseline, fork release tag, full commit.
+    eval "$(./scripts/get_version.sh env)"
+
+    log_info "版本信息: $RELEASE_TAG ($RELEASE_VERSION)"
+    log_info "上游基线: $UPSTREAM_VERSION ($UPSTREAM_COMMIT)"
     log_info "Commit ID: $COMMIT_ID"
     log_info "构建时间: $BUILD_TIME"
 }
@@ -134,12 +124,15 @@ build_app_image() {
         --build-arg GOPROXY_ARG=${GOPROXY:-"https://mirrors.aliyun.com/goproxy/,direct"} \
         --build-arg GOSUMDB_ARG=${GOSUMDB:-"off"} \
         --build-arg APK_MIRROR_ARG="${APK_MIRROR_ARG:-mirrors.aliyun.com}" \
-        --build-arg VERSION_ARG="$VERSION" \
+        --build-arg VERSION_ARG="$RELEASE_VERSION" \
+        --build-arg RELEASE_TAG_ARG="$RELEASE_TAG" \
+        --build-arg UPSTREAM_VERSION_ARG="$UPSTREAM_VERSION" \
+        --build-arg UPSTREAM_COMMIT_ARG="$UPSTREAM_COMMIT" \
         --build-arg COMMIT_ID_ARG="$COMMIT_ID" \
         --build-arg BUILD_TIME_ARG="$BUILD_TIME" \
         --build-arg WITH_ANYDOC=${WITH_ANYDOC:-1} \
         -f docker/Dockerfile.app \
-        -t wechatopenai/weknora-app:latest \
+        -t "${IMAGE_OWNER}/weknora-app:latest" \
         .
     
     if [ $? -eq 0 ]; then
@@ -167,10 +160,13 @@ build_docreader_image() {
         --build-arg APT_MIRROR="${APT_MIRROR:-http://mirrors.aliyun.com}" \
         --build-arg PLAYWRIGHT_DOWNLOAD_HOST="${PLAYWRIGHT_DOWNLOAD_HOST:-}" \
         --build-arg PLAYWRIGHT_WEBKIT_DOWNLOAD_HOST="${PLAYWRIGHT_WEBKIT_DOWNLOAD_HOST:-}" \
-        --build-arg VERSION_ARG="$VERSION" \
+        --build-arg VERSION_ARG="$RELEASE_VERSION" \
+        --build-arg RELEASE_TAG_ARG="$RELEASE_TAG" \
+        --build-arg UPSTREAM_VERSION_ARG="$UPSTREAM_VERSION" \
+        --build-arg UPSTREAM_COMMIT_ARG="$UPSTREAM_COMMIT" \
         --build-arg COMMIT_ID_ARG="$COMMIT_ID" \
         -f docker/Dockerfile.docreader \
-        -t wechatopenai/weknora-docreader:latest \
+        -t "${IMAGE_OWNER}/weknora-docreader:latest" \
         .
     
     if [ $? -eq 0 ]; then
@@ -191,13 +187,20 @@ build_frontend_image() {
     # 获取版本信息（用于注入前端 commit hash）
     get_version_info
 
-    docker build \
+    DOCKER_BUILDKIT=1 docker build \
         --platform $PLATFORM \
+        --build-context root=. \
+        --build-arg VITE_FRONTEND_VERSION="$RELEASE_VERSION" \
         --build-arg VITE_FRONTEND_COMMIT="$COMMIT_ID" \
+        --build-arg RELEASE_TAG_ARG="$RELEASE_TAG" \
+        --build-arg RELEASE_VERSION_ARG="$RELEASE_VERSION" \
+        --build-arg UPSTREAM_VERSION_ARG="$UPSTREAM_VERSION" \
+        --build-arg UPSTREAM_COMMIT_ARG="$UPSTREAM_COMMIT" \
+        --build-arg COMMIT_ID_ARG="$COMMIT_ID" \
         --build-arg NPM_REGISTRY="${NPM_REGISTRY:-https://registry.npmmirror.com}" \
         ${NODE_MAX_OLD_SPACE_SIZE:+--build-arg NODE_MAX_OLD_SPACE_SIZE="$NODE_MAX_OLD_SPACE_SIZE"} \
         -f frontend/Dockerfile \
-        -t wechatopenai/weknora-ui:latest \
+        -t "${IMAGE_OWNER}/weknora-ui:latest" \
         frontend/
     
     if [ $? -eq 0 ]; then
@@ -222,8 +225,8 @@ build_sandbox_image() {
         --build-arg TARGETPLATFORM=$PLATFORM \
         -f docker/Dockerfile.sandbox \
         --target sandbox \
-        -t wechatopenai/weknora-sandbox:latest \
-        -t wechatopenai/weknora-sandbox:main \
+        -t "${IMAGE_OWNER}/weknora-sandbox:latest" \
+        -t "${IMAGE_OWNER}/weknora-sandbox:main" \
         .
 
     if [ $? -ne 0 ]; then
@@ -240,8 +243,8 @@ build_sandbox_image() {
         --build-arg TARGETPLATFORM=$PLATFORM \
         -f docker/Dockerfile.sandbox \
         --target cube \
-        -t wechatopenai/weknora-sandbox:latest-cube \
-        -t wechatopenai/weknora-sandbox:main-cube \
+        -t "${IMAGE_OWNER}/weknora-sandbox:latest-cube" \
+        -t "${IMAGE_OWNER}/weknora-sandbox:main-cube" \
         .
 
     if [ $? -ne 0 ]; then
@@ -258,8 +261,8 @@ build_sandbox_image() {
         --build-arg TARGETPLATFORM=$PLATFORM \
         -f docker/Dockerfile.sandbox \
         --target desktop \
-        -t wechatopenai/weknora-sandbox:latest-desktop \
-        -t wechatopenai/weknora-sandbox:main-desktop \
+        -t "${IMAGE_OWNER}/weknora-sandbox:latest-desktop" \
+        -t "${IMAGE_OWNER}/weknora-sandbox:main-desktop" \
         .
 
     if [ $? -ne 0 ]; then
@@ -274,8 +277,8 @@ build_sandbox_image() {
         --build-arg TARGETPLATFORM=$PLATFORM \
         -f docker/Dockerfile.sandbox \
         --target desktop-cube \
-        -t wechatopenai/weknora-sandbox:latest-desktop-cube \
-        -t wechatopenai/weknora-sandbox:main-desktop-cube \
+        -t "${IMAGE_OWNER}/weknora-sandbox:latest-desktop-cube" \
+        -t "${IMAGE_OWNER}/weknora-sandbox:main-desktop-cube" \
         .
 
     if [ $? -eq 0 ]; then
@@ -354,29 +357,29 @@ clean_images() {
     
     # 停止相关容器
     log_info "停止相关容器..."
-    docker stop $(docker ps -q --filter "ancestor=wechatopenai/weknora-app:latest" 2>/dev/null) 2>/dev/null || true
-    docker stop $(docker ps -q --filter "ancestor=wechatopenai/weknora-docreader:latest" 2>/dev/null) 2>/dev/null || true
-    docker stop $(docker ps -q --filter "ancestor=wechatopenai/weknora-ui:latest" 2>/dev/null) 2>/dev/null || true
+    docker stop $(docker ps -q --filter "ancestor=${IMAGE_OWNER}/weknora-app:latest" 2>/dev/null) 2>/dev/null || true
+    docker stop $(docker ps -q --filter "ancestor=${IMAGE_OWNER}/weknora-docreader:latest" 2>/dev/null) 2>/dev/null || true
+    docker stop $(docker ps -q --filter "ancestor=${IMAGE_OWNER}/weknora-ui:latest" 2>/dev/null) 2>/dev/null || true
     
     # 删除相关容器
     log_info "删除相关容器..."
-    docker rm $(docker ps -aq --filter "ancestor=wechatopenai/weknora-app:latest" 2>/dev/null) 2>/dev/null || true
-    docker rm $(docker ps -aq --filter "ancestor=wechatopenai/weknora-docreader:latest" 2>/dev/null) 2>/dev/null || true
-    docker rm $(docker ps -aq --filter "ancestor=wechatopenai/weknora-ui:latest" 2>/dev/null) 2>/dev/null || true
+    docker rm $(docker ps -aq --filter "ancestor=${IMAGE_OWNER}/weknora-app:latest" 2>/dev/null) 2>/dev/null || true
+    docker rm $(docker ps -aq --filter "ancestor=${IMAGE_OWNER}/weknora-docreader:latest" 2>/dev/null) 2>/dev/null || true
+    docker rm $(docker ps -aq --filter "ancestor=${IMAGE_OWNER}/weknora-ui:latest" 2>/dev/null) 2>/dev/null || true
     
     # 删除镜像
     log_info "删除本地镜像..."
-    docker rmi wechatopenai/weknora-app:latest 2>/dev/null || true
-    docker rmi wechatopenai/weknora-docreader:latest 2>/dev/null || true
-    docker rmi wechatopenai/weknora-ui:latest 2>/dev/null || true
-    docker rmi wechatopenai/weknora-sandbox:latest 2>/dev/null || true
-    docker rmi wechatopenai/weknora-sandbox:latest-cube 2>/dev/null || true
-    docker rmi wechatopenai/weknora-sandbox:latest-desktop 2>/dev/null || true
-    docker rmi wechatopenai/weknora-sandbox:latest-desktop-cube 2>/dev/null || true
-    docker rmi wechatopenai/weknora-sandbox:main 2>/dev/null || true
-    docker rmi wechatopenai/weknora-sandbox:main-cube 2>/dev/null || true
-    docker rmi wechatopenai/weknora-sandbox:main-desktop 2>/dev/null || true
-    docker rmi wechatopenai/weknora-sandbox:main-desktop-cube 2>/dev/null || true
+    docker rmi "${IMAGE_OWNER}/weknora-app:latest" 2>/dev/null || true
+    docker rmi "${IMAGE_OWNER}/weknora-docreader:latest" 2>/dev/null || true
+    docker rmi "${IMAGE_OWNER}/weknora-ui:latest" 2>/dev/null || true
+    docker rmi "${IMAGE_OWNER}/weknora-sandbox:latest" 2>/dev/null || true
+    docker rmi "${IMAGE_OWNER}/weknora-sandbox:latest-cube" 2>/dev/null || true
+    docker rmi "${IMAGE_OWNER}/weknora-sandbox:latest-desktop" 2>/dev/null || true
+    docker rmi "${IMAGE_OWNER}/weknora-sandbox:latest-desktop-cube" 2>/dev/null || true
+    docker rmi "${IMAGE_OWNER}/weknora-sandbox:main" 2>/dev/null || true
+    docker rmi "${IMAGE_OWNER}/weknora-sandbox:main-cube" 2>/dev/null || true
+    docker rmi "${IMAGE_OWNER}/weknora-sandbox:main-desktop" 2>/dev/null || true
+    docker rmi "${IMAGE_OWNER}/weknora-sandbox:main-desktop-cube" 2>/dev/null || true
     
     docker image prune -f
     

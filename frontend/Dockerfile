@@ -1,3 +1,4 @@
+# syntax=docker/dockerfile:1.7
 # Production image — two-stage build (no host-side npm required).
 # Mirrors scripts/build_frontend_dist.sh:
 #   npm ci + VITE_IS_DOCKER=true + VITE_FRONTEND_COMMIT
@@ -44,6 +45,8 @@ RUN if [ -n "$NPM_REGISTRY" ]; then \
 
 COPY . .
 # After npm ci so a new commit hash does not bust the dependency layer.
+ARG VITE_FRONTEND_VERSION=unknown
+ENV VITE_FRONTEND_VERSION=${VITE_FRONTEND_VERSION}
 ARG VITE_FRONTEND_COMMIT=unknown
 ENV VITE_FRONTEND_COMMIT=${VITE_FRONTEND_COMMIT}
 ARG VITE_BASE_PATH=/
@@ -65,7 +68,28 @@ RUN npm run build
 # build handles multiarch via digest index only.
 FROM nginx:1.30.7-alpine@sha256:bef154735288bc38d99fac41ae63730684bcc661503673a04a0f9bc526ba8598
 
+ARG RELEASE_TAG_ARG=unknown
+ARG RELEASE_VERSION_ARG=unknown
+ARG UPSTREAM_VERSION_ARG=unknown
+ARG UPSTREAM_COMMIT_ARG=unknown
+ARG COMMIT_ID_ARG=unknown
+
+LABEL org.opencontainers.image.title="WeKnora-Plus" \
+      org.opencontainers.image.description="WeKnora-Plus web console" \
+      org.opencontainers.image.version="${RELEASE_TAG_ARG}" \
+      org.opencontainers.image.revision="${COMMIT_ID_ARG}" \
+      org.opencontainers.image.licenses="MIT" \
+      org.opencontainers.image.source="https://github.com/MisonL/WeKnora-Plus" \
+      io.weknora.release.version="${RELEASE_VERSION_ARG}" \
+      io.weknora.upstream.version="${UPSTREAM_VERSION_ARG}" \
+      io.weknora.upstream.commit="${UPSTREAM_COMMIT_ARG}"
+
 COPY --from=builder /frontend/dist /usr/share/nginx/html
+
+# The build context is ./frontend; the root license bundle is supplied as the
+# named context `root` (`docker build --build-context root=.`).
+COPY --from=root LICENSE NOTICE THIRD_PARTY_NOTICES.md /usr/share/nginx/licenses/
+COPY --from=root licenses /usr/share/nginx/licenses/licenses
 
 COPY nginx.conf /etc/nginx/templates/default.conf.template
 

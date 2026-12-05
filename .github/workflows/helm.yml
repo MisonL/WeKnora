@@ -6,11 +6,15 @@ on:
       - main
     paths:
       - "VERSION"
+      - "RELEASE_TAG"
+      - "UPSTREAM_COMMIT"
       - "helm/**"
       - ".github/workflows/helm.yml"
   pull_request:
     paths:
       - "VERSION"
+      - "RELEASE_TAG"
+      - "UPSTREAM_COMMIT"
       - "helm/**"
       - ".github/workflows/helm.yml"
 
@@ -73,3 +77,10 @@ jobs:
 
           test "$frontend_override" = "wechatopenai/weknora-ui:ui-test"
           test "$docreader_override" = "wechatopenai/weknora-docreader:reader-test"
+
+          fork_app="$(render_image templates/app.yaml -f helm/values-weknora-plus.yaml.example)"
+          fork_frontend="$(render_image templates/frontend.yaml -f helm/values-weknora-plus.yaml.example)"
+          fork_docreader="$(render_image templates/docreader.yaml -f helm/values-weknora-plus.yaml.example)"
+          test "$fork_app" = "REGISTRY/weknora-app:weknora-plus-v0.9.1-r34"
+          test "$fork_frontend" = "REGISTRY/weknora-ui:weknora-plus-v0.9.1-r34"
+          test "$fork_docreader" = "REGISTRY/weknora-docreader:weknora-plus-v0.9.1-r34"

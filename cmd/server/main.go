@@ -1,13 +1,13 @@
 // Package main is the main package for the WeKnora server
 // It contains the main function and the entry point for the server
 //
-// @title           WeKnora API
+// @title           WeKnora-Plus API
 // @version         1.0
-// @description     WeKnora 知识库管理系统 API 文档
+// @description     WeKnora-Plus 知识库管理系统 API 文档
 // @termsOfService  http://swagger.io/terms/
 //
-// @contact.name   WeKnora Github
-// @contact.url    https://github.com/Tencent/WeKnora
+// @contact.name   WeKnora-Plus contributors
+// @contact.url    https://github.com/MisonL/WeKnora-Plus
 //
 // @BasePath  /api/v1
 //

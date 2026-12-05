@@ -265,14 +265,15 @@ python test_module.py            # 运行测试
 
 1. **部署到生产环境**
 2. **集成到 CI/CD 流程**
-3. **发布到 PyPI**
+3. **（仅上游）发布到 PyPI** —— 本 WeKnora-Plus fork 不向 PyPI 发布，该包由上游 Tencent/WeKnora 的 CI 维护
 4. **添加更多测试用例**
 5. **性能优化和监控**
 
 ---
 
 **项目状态**: ✅ 完成并可投入使用
-**项目仓库**: https://github.com/Tencent/WeKnora/tree/main/mcp-server
+**项目仓库**: https://github.com/MisonL/WeKnora-Plus/tree/main/mcp-server
+**上游来源**: https://github.com/Tencent/WeKnora/tree/main/mcp-server
 **PyPI 包名**: `tencent-weknora-mcp`
 **最后更新**: 2025年10月
 **版本**: 1.0.0

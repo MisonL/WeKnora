@@ -9,6 +9,9 @@ import (
 // SystemInfo represents system version and configuration information
 type SystemInfo struct {
 	Version             string `json:"version"`
+	ReleaseTag          string `json:"release_tag,omitempty"`
+	UpstreamVersion     string `json:"upstream_version,omitempty"`
+	UpstreamCommit      string `json:"upstream_commit,omitempty"`
 	Edition             string `json:"edition"`
 	CommitID            string `json:"commit_id,omitempty"`
 	BuildTime           string `json:"build_time,omitempty"`

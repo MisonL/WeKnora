@@ -45,6 +45,33 @@
         </div>
       </div>
 
+      <!-- Release identity -->
+      <div v-if="systemInfo?.release_tag" class="setting-row">
+        <div class="setting-info">
+          <label>{{ $t('system.releaseTagLabel') }}</label>
+          <p class="desc">{{ $t('system.releaseTagDescription') }}</p>
+        </div>
+        <div class="setting-control">
+          <span class="info-value">{{ systemInfo.release_tag }}</span>
+        </div>
+      </div>
+
+      <!-- Upstream baseline -->
+      <div v-if="systemInfo?.upstream_version" class="setting-row">
+        <div class="setting-info">
+          <label>{{ $t('system.upstreamLabel') }}</label>
+          <p class="desc">{{ $t('system.upstreamDescription') }}</p>
+        </div>
+        <div class="setting-control">
+          <span class="info-value">
+            {{ systemInfo.upstream_version }}
+            <span v-if="systemInfo.upstream_commit" class="commit-info">
+              ({{ systemInfo.upstream_commit.slice(0, 7) }})
+            </span>
+          </span>
+        </div>
+      </div>
+
       <!-- Frontend version -->
       <div class="setting-row">
         <div class="setting-info">
@@ -270,7 +297,7 @@ const troubleshootingDocsURL = docsUrl('troubleshootingMigrations')
 // paste it manually. Body is intentionally minimal — the bug template will fill
 // in the rest. Encode aggressively to survive newlines / quotes.
 const reportIssueURL = computed(() => {
-  const base = 'https://github.com/Tencent/WeKnora/issues/new'
+  const base = 'https://github.com/MisonL/WeKnora-Plus/issues/new'
   const params = new URLSearchParams({
     template: 'bug_report.yml',
     title: '[Bug]: Database migration failed at startup',

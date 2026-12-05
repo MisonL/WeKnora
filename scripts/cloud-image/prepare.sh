@@ -2,11 +2,18 @@
 # prepare.sh - 在干净的 Linux 实例上部署 WeKnora 运行时, 用于制作云镜像模板。
 # 不需要 clone 整个 WeKnora 仓库, 只下载 4 个运行时文件 (~100KB)。
 # 兼容: Ubuntu / Debian / CentOS / Rocky / TencentOS 等带 systemd + Docker 的发行版。
-# 使用方式:  sudo bash prepare.sh
+# 使用方式:
+#   sudo WEKNORA_OWNER=registry.example.com/team bash prepare.sh   # 从 fork 仓库制镜像(需自建镜像)
+#   sudo WEKNORA_REPO=https://github.com/Tencent/WeKnora bash prepare.sh  # 用上游源码与官方镜像
 # 可调环境变量:
 #   WEKNORA_REF              要拉取的 git ref (tag / branch / commit), 默认 main
 #   WEKNORA_DIR              部署目录, 默认 /opt/WeKnora
-#   WEKNORA_REPO             仓库地址, 默认 https://github.com/Tencent/WeKnora
+#   WEKNORA_REPO             仓库地址, 默认 https://github.com/MisonL/WeKnora-Plus
+#   WEKNORA_OWNER            镜像命名空间 (registry 前缀 + 组织), 默认 wechatopenai (上游
+#                            Tencent 官方镜像)。WeKnora-Plus 还没有公共镜像 registry:
+#                            fork 的 tag 在 wechatopenai 下不存在。只要源码来自 fork 仓库
+#                            (任何 ref), 就必须把这里设成你自己推送 fork 镜像的 namespace,
+#                            否则脚本直接拒绝; 要跑官方镜像请显式把 WEKNORA_REPO 指回上游。
 #   WEKNORA_GH_PROXY         GitHub 加速前缀, 默认空。中国大陆机器可设
 #                            https://gh-proxy.com/ 或 https://ghfast.top/
 #                            (实际下载地址变成 ${WEKNORA_GH_PROXY}${WEKNORA_REPO}/archive/...)
@@ -23,13 +30,14 @@
 #   PRUNE_OLD_IMAGES         升级场景下是否清理 dangling / 旧版本 tag 镜像,
 #                            默认 false。设为 true 时在拉新镜像之后执行
 #                            `docker image prune -af`, 把没有容器引用的镜像
-#                            (含旧 WEKNORA_VERSION 的 wechatopenai/weknora-*)
+#                            (含旧 WEKNORA_VERSION 的 ${WEKNORA_OWNER}/weknora-*)
 #                            一次性删掉, 减少要打进云镜像的体积。
 set -euo pipefail
 
 WEKNORA_REF="${WEKNORA_REF:-main}"
 WEKNORA_DIR="${WEKNORA_DIR:-/opt/WeKnora}"
-WEKNORA_REPO="${WEKNORA_REPO:-https://github.com/Tencent/WeKnora}"
+WEKNORA_REPO="${WEKNORA_REPO:-https://github.com/MisonL/WeKnora-Plus}"
+WEKNORA_OWNER="${WEKNORA_OWNER:-wechatopenai}"
 WEKNORA_GH_PROXY="${WEKNORA_GH_PROXY:-}"
 DOCKER_INSTALL_MIRROR="${DOCKER_INSTALL_MIRROR:-}"
 DOCKER_REGISTRY_MIRROR="${DOCKER_REGISTRY_MIRROR:-}"
@@ -156,7 +164,10 @@ EOF
 echo "[prepare] 3/6 准备 .env (默认值, firstboot 会替换为随机密钥)"
 cd "${WEKNORA_DIR}"
 [[ -f .env ]] || cp .env.example .env
-sed -i 's/^GIN_MODE=.*/GIN_MODE=release/' .env || true
+if ! sed -i 's/^GIN_MODE=.*/GIN_MODE=release/' .env; then
+  echo "[prepare] 无法把 GIN_MODE 写入 ${WEKNORA_DIR}/.env, 中断" >&2
+  exit 1
+fi
 
 # 把 WEKNORA_VERSION 与 WEKNORA_REF 对齐, 让 docker compose 拉取与 ref 一致的
 # 镜像 tag。无条件覆盖, 避免 .env 残留上一次 prepare 留下的旧版本号。
@@ -170,7 +181,33 @@ if grep -qE '^WEKNORA_VERSION=' .env; then
 else
   echo "WEKNORA_VERSION=${WEKNORA_VERSION_VAL}" >>.env
 fi
+if grep -qE '^WEKNORA_OWNER=' .env; then
+  sed -i "s|^WEKNORA_OWNER=.*|WEKNORA_OWNER=${WEKNORA_OWNER}|" .env
+else
+  echo "WEKNORA_OWNER=${WEKNORA_OWNER}" >>.env
+fi
 echo "[prepare]   -> WEKNORA_VERSION=${WEKNORA_VERSION_VAL}"
+echo "[prepare]   -> WEKNORA_OWNER=${WEKNORA_OWNER}"
+
+# fail-closed: fork 源码搭配上游 wechatopenai 镜像会把 fork 代码与上游预构建镜像混在一
+# 起(fork 的 tag 在上游 namespace 也不存在), 所以只要源码来自 fork 仓库、owner 仍是
+# 上游, 无论 ref 是什么都拒绝。判定对 ref/owner/repo 做小写归一, 不接受大小写变体绕过。
+ref_lc="$(printf '%s' "${WEKNORA_REF}" | tr '[:upper:]' '[:lower:]')"
+owner_lc="$(printf '%s' "${WEKNORA_OWNER}" | tr '[:upper:]' '[:lower:]')"
+# docker.io/index.docker.io 是默认 registry 的显式写法, 与裸 namespace 等价, 归一后再比对。
+owner_lc="${owner_lc#docker.io/}"
+owner_lc="${owner_lc#index.docker.io/}"
+repo_lc="$(printf '%s' "${WEKNORA_REPO}" | tr '[:upper:]' '[:lower:]')"
+fork_repo=0
+case "${repo_lc}" in
+  *misonl/weknora-plus*) fork_repo=1 ;;
+esac
+if { [[ "${fork_repo}" -eq 1 ]] || [[ "${ref_lc}" == weknora-plus-v* ]]; } && [[ "${owner_lc}" == "wechatopenai" ]]; then
+  echo "[prepare] 源码来自 WeKnora-Plus (${WEKNORA_REPO}@${WEKNORA_REF}), 但 WEKNORA_OWNER 仍是上游 wechatopenai。" >&2
+  echo "[prepare] WeKnora-Plus 尚未发布公共镜像; 请把 WEKNORA_OWNER 设为推送 fork 镜像的 namespace 后重试," >&2
+  echo "[prepare] 或设 WEKNORA_REPO=https://github.com/Tencent/WeKnora 改用上游源码与官方镜像。" >&2
+  exit 1
+fi
 
 echo "[prepare] 4/6 拉取并启动默认 5 个常驻容器 (frontend/app/docreader/postgres/redis)"
 docker compose pull
@@ -179,7 +216,12 @@ docker compose up -d
 # 提前 pull sandbox 镜像 (Agent Skills 运行时由 app 按需 docker run, 非常驻)
 # 不预拉的话, 用户首次跑 Skill 会卡在下载
 echo "[prepare] 4.5/6 预拉 sandbox 镜像 (Agent Skills 用, 非常驻)"
-docker compose --profile full pull sandbox || true
+if docker compose --profile full pull sandbox; then
+  echo "[prepare]   -> sandbox 镜像预拉完成"
+else
+  echo "[prepare] WARN: sandbox 镜像预拉失败, 云镜像内首次使用 Agent Skills 前需手动执行:" >&2
+  echo "[prepare] WARN:   cd ${WEKNORA_DIR} && docker compose --profile full pull sandbox" >&2
+fi
 
 # 其他向量库 / 可观测组件 (qdrant, milvus, weaviate, doris, neo4j, langfuse-*, minio, dex)
 # 不预拉, 体积可省 5-15GB. 用户如需启用:
@@ -192,12 +234,12 @@ docker compose --profile full pull sandbox || true
 # sandbox 镜像在 compose 里只 pull 不 up (Agent Skills 由 app 按需 docker run),
 # 没有任何容器引用它, 一旦 `prune -a` 会把当前版本的 sandbox 一起删掉,
 # 反而违背 prepare.sh 4.5 步预拉 sandbox 的目的。
-# 这里精确按 tag 比对, 只删 wechatopenai/weknora-* 仓库下、tag 不等于当前
+# 这里精确按 tag 比对, 只删 ${WEKNORA_OWNER}/weknora-* 仓库下、tag 不等于当前
 # WEKNORA_VERSION 的镜像, 基础设施镜像 (paradedb / redis) 不动。
 if [[ "${PRUNE_OLD_IMAGES,,}" == "true" || "${PRUNE_OLD_IMAGES}" == "1" ]]; then
-  echo "[prepare] 4.6/6 清理 wechatopenai/weknora-* 仓库下旧版本镜像 (PRUNE_OLD_IMAGES=true, keep=${WEKNORA_VERSION_VAL})"
+  echo "[prepare] 4.6/6 清理 ${WEKNORA_OWNER}/weknora-* 仓库下旧版本镜像 (PRUNE_OLD_IMAGES=true, keep=${WEKNORA_VERSION_VAL})"
   docker image ls --format '{{.Repository}}:{{.Tag}}' \
-    | grep -E '^wechatopenai/weknora-' \
+    | grep -F "${WEKNORA_OWNER}/weknora-" \
     | grep -vE ":${WEKNORA_VERSION_VAL}\$" \
     | xargs -r docker rmi -f 2>/dev/null || true
 fi

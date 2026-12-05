@@ -1,14 +1,15 @@
-# Nora（WeKnora fork）维护规范
+# WeKnora-Plus 维护规范
 
 > 2026-11-10 确立分叉方针：从"少量向上游提 PR"转为**独立分叉开发 + 定期同步上游**。
 > 2026-11-12 重构为单一工作区，并压缩自有历史、固化本节流程。
+> 2026-12-03 对外 fork 名改为 **WeKnora-Plus**；Nora 只是业务/部署代号（`/opt/nora`、`nora.qdama.cn`、compose 项目 `nora`、`NORA_IMAGE_TAG`），不再作为 fork 名称。
 
 ## 一、仓库与分支
 
 | 位置 | 用途 |
 |---|---|
 | `/Volumes/Work/code/WeKnora` | **唯一工作树**，停在 `main` |
-| `origin` = `github.com/MisonL/WeKnora` | 自己的 fork（public），远端只有 `main` 和发布/留档 tag（`nora/sts` 已于 2026-11-14 删除） |
+| `origin` = `github.com/MisonL/WeKnora-Plus` | 自己的 fork（public），远端只有 `main` 和发布/留档 tag（`nora/sts` 已于 2026-11-14 删除） |
 | `upstream` = `github.com/Tencent/WeKnora` | 上游 |
 
 **单一工作区**：不使用 linked worktree。需要隔离时临时开分支：
@@ -22,7 +23,11 @@ git branch -d nora/<topic>
 
 **`main` 的职责**：上游的镜像 + 已合入的 fork 结果。`main` 上不留半成品，工作树保持干净——否则 `git merge --ff-only upstream/main` 会被未提交改动挡住。
 
-**发布锚点是 tag，不是分支**：`v<上游版本>-oss-sts-r<序号>`（git tag 与镜像 tag 同名），当前 `v0.9.1-oss-sts-r32`；r9 及以前用过 `nora-v0.9.0-rN`。tag 必须推到 `origin`。任何时候都能用 `git diff v0.9.1-oss-sts-r32..main` 看"当前发布包含什么、本地多出什么"。
+**发布锚点是 tag，不是分支**：`weknora-plus-v<上游版本>-r<序号>`（git tag 与镜像 tag 同名），当前 `weknora-plus-v0.9.1-r34`。r34 及以前的历史格式 `v0.9.1-oss-sts-rN` 和 `nora-v0.9.0-rN` 只读保留，不再新增。tag 必须推到 `origin` 和 `gitlab`。任何时候都能用 `git diff weknora-plus-v0.9.1-r34..main` 看"当前发布包含什么、本地多出什么"。
+
+**发布身份文件**：`VERSION` 保存上游基线（`0.9.1`），`UPSTREAM_COMMIT` 保存上游基线 commit（`2936e4404...`），`RELEASE_TAG` 保存完整发布 tag（`weknora-plus-v0.9.1-r34`）。`scripts/get_version.sh` 从这三个文件生成 `RELEASE_VERSION`（去掉 `weknora-plus-v` 前缀）、完整 40 位 `COMMIT_ID` 和 OCI/ldflags 参数；不要手工改 `VERSION` 来冒充发布版本。
+
+**候选与提升**：staging 候选 tag 为 `weknora-plus-v0.9.1-r34-rc.1`，镜像嵌入最终身份 r34；验证通过后把同一 digest 重标记为 `weknora-plus-v0.9.1-r34`，不重建。候选失败改代码用 rc.2；整个 r34 未上生产则 r34 不复用，下一次从 r35 开始。已发布的 tag 和镜像 tag 永不重指。
 
 不再保留 `backup/*` 分支：打 tag 即可，分支是多余额外的引用，容易和 tag 重复。
 
@@ -90,11 +95,13 @@ git config merge.conflictstyle zdiff3  # 冲突块带公共祖先，便于分辨
 
 ## 四、发布流程
 
-镜像 `weknora-app:v0.9.1-oss-sts-rN`。compose 里统一写 `${NORA_IMAGE_TAG:-v0.9.1-oss-sts-r32}`，发新版只需在部署根目录的 `.env` 设 `NORA_IMAGE_TAG`，不改 compose。
+镜像 `weknora-app:weknora-plus-v<上游版本>-r<N>`。compose 里统一写 `${NORA_IMAGE_TAG:-weknora-plus-v0.9.1-r34}`，发新版只需在部署根目录的 `.env` 设 `NORA_IMAGE_TAG`，不改 compose。`RELEASES.md` 是追加式发布台账，记录 tag、commit、镜像 digest、上游基线和数据库版本；`scripts/validate-release.sh` 在打 tag 前校验 tag 规则、rN 单调、RELEASE_TAG/VERSION 一致和迁移差异。
 
 **构建源直连可能被 DNS 劫持**（解析进 `198.18.0.0/15`，被 SSRF 守卫拒绝），此时构建要走本机代理（构建参数如 `HTTPS_PROXY=http://host.docker.internal:7890`）。这是构建机网络的特性，不是代码要求。
 
 增量发布用 `deploy/nora/build-delta.sh`：只传与目标机已有镜像不同的文件，在目标机上用 `FROM` + `COPY` 组装，避免通过慢链路搬整个镜像。回滚镜像只保留当前版本与上一版本两份。
+
+r34 起 `build-delta.sh` 的 `PATHS` 包含 `/app/LICENSE`、`/app/NOTICE`、`/app/THIRD_PARTY_NOTICES.md`、`/app/licenses`，`meta()` 同时比较 `.Config.Labels`；release-specific labels 变化时脚本拒绝增量并要求全量传输。r34 本身用全量镜像，不用 delta。
 
 **不要连续用增量镜像发布。** delta 镜像基于上一个 r 叠加，每发一版就把整个二进制（~290MB）再加一层，连续几版后镜像可达 4GB，挤占回滚镜像的磁盘预算。正确做法是「本机 `docker build` 全量重建（必要时先 `go clean -cache`）→ 用 build-delta 把**整份二进制**覆盖到主机上的新 tag（例如 `rN-full`）→ 只保留最新一份，旧的 `rmi`」。`docker-compose.app-oss.yml` 里 app、frontend、docreader 三个镜像各自独立可覆盖：`NORA_IMAGE_TAG`、`NORA_UI_IMAGE_TAG`、`DOCREADER_IMAGE`。docreader 必须钉死——base compose 是 `:latest` 且 `pull_policy: never`，主机没有外网拉取时整个栈会渲染失败。`build-delta.sh` 会先给新旧镜像各做一份完整文件清单并比对，旧镜像里多出的文件会被 `docker cp` 到临时目录，本地磁盘需预留约 2 GB。
 
@@ -171,5 +178,6 @@ git worktree remove --force /tmp/nora-baseline
 - 2026-12-02：发布 r32（`v0.9.1-oss-sts-r32`），修复 r31 上线后复查发现的问题：COS 预签名 URL 的 `q-ak`/`q-signature` 未脱敏且分号参数会跳过整条 URL、知识库已删的墓碑向量未清理即结算、上一版 embedding 模型无法解析时 purge 旧 chunk 导致旧维度向量孤立。
 - 2026-12-03：发布 r33（`v0.9.1-oss-sts-r33`），修复上游同步审查发现的 embed 访客身份伪造：渠道新增服务端 `visitor_binding_secret`（迁移 000142 / SQLite 000057），`/exchange` 在带 `visitor_id` 时强制 `X-Embed-Visitor-Signature` HMAC 校验，旧渠道需轮换密钥后才能启用访客绑定；管理端与安全模式示例同步更新。
 - 2026-12-03：同步上游 `main` 到 `2936e4404`（21 个提交），merge commit `5261a10e6`。冲突处置：保留 fork 的 embed 路径绑定与会话 id 校验、SystemAdmin 拒绝日志与 FAQ 清理任务类型；`docreader/reconnect` 只保留路由层一处注册；上游新增迁移 `000138_agent_prompts_principal_width` 顺延为 `000141`；`knowledge_reembed.go` 改调 fork 的包级 `buildFAQIndexInfoList`；新上游测试的 FAQ task_id 改为带租户段。上游新增的 host-bound 访客隔离改为必须携带 `X-Embed-Visitor-Signature`（渠道服务端 `visitor_binding_secret` 的 HMAC-SHA256，迁移 000142），publish token 泄露也不再能伪造访客身份。
+- 2026-12-04：发布 r34（`weknora-plus-v0.9.1-r34`），对外更名 WeKnora-Plus。新增 `RELEASE_TAG`/`UPSTREAM_COMMIT`/`NOTICE` 与 `RELEASES.md`/`UPGRADE.md`，版本注入改为完整 tag + 40 位 commit，三个镜像补 OCI labels 与许可证 bundle；CI tag 触发、Helm fork values overlay、桌面更新器 fork releases 与 rN 比较、云镜像/Formula/MCP/dsh 链接同步。r34 不含数据库迁移，r33→r34 回滚只需旧镜像与 `.env` tag。
 
 相关：[[nora-r9-pr5223-released]]、[[weknora-partial-update-field-wipe]]、[[nora-fork-independent-development]]、[[nora-worktree-and-recovery]]

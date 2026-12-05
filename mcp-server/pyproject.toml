@@ -5,14 +5,14 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "tencent-weknora-mcp"
 version = "1.1.1"
-description = "WeKnora MCP Server - Model Context Protocol server for WeKnora API"
+description = "WeKnora-Plus MCP Server - Model Context Protocol server for the WeKnora API"
 readme = "README.md"
 license = {text = "MIT"}
 authors = [
-    {name = "WeKnora Team", email = "support@weknora.com"}
+    {name = "WeKnora-Plus contributors"}
 ]
 maintainers = [
-    {name = "WeKnora Team", email = "support@weknora.com"}
+    {name = "WeKnora-Plus contributors"}
 ]
 keywords = ["mcp", "model-context-protocol", "weknora", "knowledge-management", "api-server"]
 classifiers = [
@@ -51,11 +51,11 @@ test = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/Tencent/WeKnora"
+Homepage = "https://github.com/MisonL/WeKnora-Plus"
 Documentation = "https://docs.weknora.com"
-Repository = "https://github.com/Tencent/WeKnora/tree/main/mcp-server"
-"Bug Reports" = "https://github.com/Tencent/WeKnora/issues"
-Changelog = "https://github.com/Tencent/WeKnora/blob/main/mcp-server/CHANGELOG.md"
+Repository = "https://github.com/MisonL/WeKnora-Plus/tree/main/mcp-server"
+"Bug Reports" = "https://github.com/MisonL/WeKnora-Plus/issues"
+Changelog = "https://github.com/MisonL/WeKnora-Plus/blob/main/mcp-server/CHANGELOG.md"
 
 [project.scripts]
 weknora-mcp-server = "main:sync_main"

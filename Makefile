@@ -13,9 +13,9 @@ help:
 	@echo "  clean             清理构建文件"
 	@echo ""
 	@echo "Docker 命令:"
-	@echo "  docker-build-app       构建应用 Docker 镜像 (wechatopenai/weknora-app)"
-	@echo "  docker-build-docreader 构建文档读取器镜像 (wechatopenai/weknora-docreader)"
-	@echo "  docker-build-frontend  构建前端镜像 (wechatopenai/weknora-ui)"
+	@echo "  docker-build-app       构建应用 Docker 镜像 ($(IMAGE_OWNER)/weknora-app)"
+	@echo "  docker-build-docreader 构建文档读取器镜像 ($(IMAGE_OWNER)/weknora-docreader)"
+	@echo "  docker-build-frontend  构建前端镜像 ($(IMAGE_OWNER)/weknora-ui)"
 	@echo "  docker-build-all       构建所有 Docker 镜像"
 	@echo "  docker-run            运行 Docker 容器"
 	@echo "  docker-stop           停止 Docker 容器"
@@ -78,7 +78,9 @@ BINARY_NAME=WeKnora
 MAIN_PATH=./cmd/server
 
 # Docker related variables
-DOCKER_IMAGE=wechatopenai/weknora-app
+# 镜像命名空间：优先 WEKNORA_OWNER（与 docker-compose/.env 同名），否则沿用上游 wechatopenai。
+IMAGE_OWNER ?= $(if $(WEKNORA_OWNER),$(WEKNORA_OWNER),wechatopenai)
+DOCKER_IMAGE=$(IMAGE_OWNER)/weknora-app
 DOCKER_TAG=latest
 
 # Platform detection
@@ -141,7 +143,10 @@ docker-build-app:
 	@eval $$(./scripts/get_version.sh env); \
 	./scripts/get_version.sh info; \
 	docker build --platform $(PLATFORM) \
-		--build-arg VERSION_ARG="$$VERSION" \
+		--build-arg VERSION_ARG="$$RELEASE_VERSION" \
+		--build-arg RELEASE_TAG_ARG="$$RELEASE_TAG" \
+		--build-arg UPSTREAM_VERSION_ARG="$$UPSTREAM_VERSION" \
+		--build-arg UPSTREAM_COMMIT_ARG="$$UPSTREAM_COMMIT" \
 		--build-arg COMMIT_ID_ARG="$$COMMIT_ID" \
 		--build-arg BUILD_TIME_ARG="$$BUILD_TIME" \
 		--build-arg WITH_ANYDOC=$${WITH_ANYDOC:-1} \
@@ -151,16 +156,26 @@ docker-build-app:
 docker-build-docreader:
 	@eval $$(./scripts/get_version.sh env); \
 	docker build --platform $(PLATFORM) \
-		--build-arg VERSION_ARG="$$VERSION" \
+		--build-arg VERSION_ARG="$$RELEASE_VERSION" \
+		--build-arg RELEASE_TAG_ARG="$$RELEASE_TAG" \
+		--build-arg UPSTREAM_VERSION_ARG="$$UPSTREAM_VERSION" \
+		--build-arg UPSTREAM_COMMIT_ARG="$$UPSTREAM_COMMIT" \
 		--build-arg COMMIT_ID_ARG="$$COMMIT_ID" \
-		-f docker/Dockerfile.docreader -t wechatopenai/weknora-docreader:latest .
+		-f docker/Dockerfile.docreader -t $(IMAGE_OWNER)/weknora-docreader:latest .
 
 # Build frontend Docker image (multi-stage: npm runs inside the builder stage)
 docker-build-frontend:
 	@eval $$(./scripts/get_version.sh env); \
-	docker build --platform $(PLATFORM) \
+	DOCKER_BUILDKIT=1 docker build --platform $(PLATFORM) \
+		--build-context root=. \
+		--build-arg VITE_FRONTEND_VERSION="$$RELEASE_VERSION" \
 		--build-arg VITE_FRONTEND_COMMIT="$$COMMIT_ID" \
-		-f frontend/Dockerfile -t wechatopenai/weknora-ui:latest frontend/
+		--build-arg RELEASE_TAG_ARG="$$RELEASE_TAG" \
+		--build-arg RELEASE_VERSION_ARG="$$RELEASE_VERSION" \
+		--build-arg UPSTREAM_VERSION_ARG="$$UPSTREAM_VERSION" \
+		--build-arg UPSTREAM_COMMIT_ARG="$$UPSTREAM_COMMIT" \
+		--build-arg COMMIT_ID_ARG="$$COMMIT_ID" \
+		-f frontend/Dockerfile -t $(IMAGE_OWNER)/weknora-ui:latest frontend/
 
 # Build all Docker images
 docker-build-all: docker-build-app docker-build-docreader docker-build-frontend
@@ -295,14 +310,11 @@ deps:
 # file so compose-built images still report the base version.
 .PHONY: build-prod
 build-prod:
-	VERSION=$$(git describe --tags --abbrev=0 2>/dev/null || echo "$${VERSION:-$$(cat VERSION 2>/dev/null || echo unknown)}"); \
-	COMMIT_ID=$${COMMIT_ID:-unknown}; \
+	eval "$$(./scripts/get_version.sh env)"; \
 	CGO_ENABLED=1 \
 	CGO_CFLAGS="-Wno-deprecated-declarations" \
 	CGO_LDFLAGS="$$(if [ "$$(uname)" = 'Darwin' ]; then echo '-Wl,-no_warn_duplicate_libraries'; fi)" \
-	BUILD_TIME=$${BUILD_TIME:-unknown}; \
-	GO_VERSION=$${GO_VERSION:-unknown}; \
-	LDFLAGS="-X 'github.com/Tencent/WeKnora/internal/handler.Version=$$VERSION' -X 'github.com/Tencent/WeKnora/internal/handler.Edition=standard' -X 'github.com/Tencent/WeKnora/internal/handler.CommitID=$$COMMIT_ID' -X 'github.com/Tencent/WeKnora/internal/handler.BuildTime=$$BUILD_TIME' -X 'github.com/Tencent/WeKnora/internal/handler.GoVersion=$$GO_VERSION' -X 'google.golang.org/protobuf/reflect/protoregistry.conflictPolicy=warn'"; \
+	LDFLAGS="-X 'github.com/Tencent/WeKnora/internal/handler.Version=$$RELEASE_VERSION' -X 'github.com/Tencent/WeKnora/internal/handler.ReleaseTag=$$RELEASE_TAG' -X 'github.com/Tencent/WeKnora/internal/handler.UpstreamVersion=$$UPSTREAM_VERSION' -X 'github.com/Tencent/WeKnora/internal/handler.UpstreamCommit=$$UPSTREAM_COMMIT' -X 'github.com/Tencent/WeKnora/internal/handler.Edition=$$EDITION' -X 'github.com/Tencent/WeKnora/internal/handler.CommitID=$$COMMIT_ID' -X 'github.com/Tencent/WeKnora/internal/handler.BuildTime=$$BUILD_TIME' -X 'github.com/Tencent/WeKnora/internal/handler.GoVersion=$$GO_VERSION' -X 'google.golang.org/protobuf/reflect/protoregistry.conflictPolicy=warn'"; \
 	go build -tags "$(GO_BUILD_TAGS)" -ldflags="-w -s $$LDFLAGS" -o $(BINARY_NAME) $(MAIN_PATH)
 
 # Build Lite version (single binary, SQLite + in-memory queue)

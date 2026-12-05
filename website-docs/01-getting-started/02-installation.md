@@ -50,14 +50,17 @@ Compose 默认 ParadeDB 镜像自 `v0.22.6-pg17` 起 x86 CPU 基线为 `x86-64-v
 最快路径：
 
 ```bash
-git clone https://github.com/Tencent/WeKnora.git && cd WeKnora
+git clone https://github.com/MisonL/WeKnora-Plus.git && cd WeKnora-Plus
 cp .env.example .env              # 编辑必填项：DB_USER/DB_PASSWORD/DB_NAME、REDIS_PASSWORD、JWT_SECRET、SYSTEM_AES_KEY
+                                  # 用自建镜像时另设 WEKNORA_OWNER/WEKNORA_VERSION（见下方说明）
 make start-all                # 等价 ./scripts/start_all.sh（默认拉取最新镜像）
 # 或直接：
 docker compose pull           # 拉取与 WEKNORA_VERSION 匹配的镜像
 docker compose up -d
 docker compose ps                 # 等所有服务变成 healthy/running
 ```
+
+**镜像来源（WEKNORA_OWNER）。** Compose 中 app / frontend / docreader / sandbox 的镜像都是 `${WEKNORA_OWNER:-wechatopenai}/weknora-*:${WEKNORA_VERSION:-latest}`：默认 `wechatopenai` 是上游 Tencent 的官方命名空间；WeKnora-Plus 尚未发布公共镜像 registry，使用自建 fork 镜像时把 `WEKNORA_OWNER` 设为实际推送的 namespace（仅填你信任的来源），并与 `WEKNORA_VERSION` 成对设置。注意 Agent Skills 的沙箱默认镜像目前仍指向上游 `wechatopenai/weknora-sandbox`，自建 namespace 部署需要在 设置→沙箱 中改用自建镜像（后续版本会让默认值跟随该变量）。
 
 `.env.example` 中的 `JWT_SECRET`、`SYSTEM_AES_KEY` 默认留空，需要在首次部署时生成一次并妥善保存：`JWT_SECRET` 可用 `openssl rand -hex 32`，`SYSTEM_AES_KEY` 必须是 32 字节，可用 `openssl rand -hex 16`。升级已有部署时请沿用原来的 `SYSTEM_AES_KEY`，否则已加密的凭据无法解密。各密钥的作用见[配置详解](./04-configuration.md)。
 
@@ -74,7 +77,8 @@ docker compose ps                 # 等所有服务变成 healthy/running
 > 如果数据库仍为 ParadeDB `v0.22.2-pg17`，先按 [ParadeDB 升级说明](06-paradedb-upgrade.md) 停止写入、备份、保留数据卷更换镜像并完成 `pg_search` 扩展升级，再恢复应用。仅替换镜像不会更新已有数据库的扩展 SQL；迁移 `000099` 会处理 WeKnora 库中符合条件的 `0.22.2–0.22.5`，其他数据库仍需单独检查。
 
 ```bash
-# 在 .env 中将 WEKNORA_VERSION 设为目标版本（如 v0.9.1），或保持 latest
+# 在 .env 中将 WEKNORA_VERSION 设为目标版本（如 v0.9.1），或保持 latest；
+# 自建镜像时同时设置 WEKNORA_OWNER（如 registry.example.com/team）
 docker compose pull
 docker compose up -d
 ```
@@ -85,9 +89,9 @@ docker compose up -d
 
 | 服务 | 镜像 | 端口（宿主:容器） | 依赖 | 说明 |
 | --- | --- | --- | --- | --- |
-| `frontend` | `wechatopenai/weknora-ui:${WEKNORA_VERSION:-latest}` | `${FRONTEND_PORT:-80}:80` | app（healthy） | Nginx 托管 SPA 并反代到 app；`APP_HOST`/`APP_BACKEND_PORT`/`APP_SCHEME` 可指向远程后端 |
-| `app` | `wechatopenai/weknora-app` | `${APP_PORT:-8080}:8080` | postgres（healthy）、redis、docreader（healthy） | Go 后端；挂载 `./config/config.yaml`、`data-files` 卷；健康检查 `GET /health` |
-| `docreader` | `wechatopenai/weknora-docreader` | 仅 `expose: 50051`（不发布到宿主机） | — | 文档解析 gRPC 服务；健康检查 `grpc_health_probe`；与 app 共享 `docreader-tmp` 卷传递图片 |
+| `frontend` | `${WEKNORA_OWNER:-wechatopenai}/weknora-ui:${WEKNORA_VERSION:-latest}` | `${FRONTEND_PORT:-80}:80` | app（healthy） | Nginx 托管 SPA 并反代到 app；`APP_HOST`/`APP_BACKEND_PORT`/`APP_SCHEME` 可指向远程后端 |
+| `app` | `${WEKNORA_OWNER:-wechatopenai}/weknora-app:${WEKNORA_VERSION:-latest}` | `${APP_PORT:-8080}:8080` | postgres（healthy）、redis、docreader（healthy） | Go 后端；挂载 `./config/config.yaml`、`data-files` 卷；健康检查 `GET /health` |
+| `docreader` | `${WEKNORA_OWNER:-wechatopenai}/weknora-docreader:${WEKNORA_VERSION:-latest}` | 仅 `expose: 50051`（不发布到宿主机） | — | 文档解析 gRPC 服务；健康检查 `grpc_health_probe`；与 app 共享 `docreader-tmp` 卷传递图片 |
 | `postgres` | `paradedb/paradedb:v0.25.11-pg17` | 不映射宿主端口 | — | ParadeDB = PostgreSQL 17 + BM25/向量扩展，默认检索引擎 |
 | `redis` | `redis:7.0-alpine` | 不映射宿主端口 | — | `--appendonly yes --requirepass ${REDIS_PASSWORD}` |
 

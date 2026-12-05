@@ -1,6 +1,6 @@
 export default {
   assistant: {
-    title: 'Ассистент WeKnora',
+    title: 'Ассистент WeKnora-Plus',
     newConversation: 'Новый диалог',
     history: 'История диалогов',
     untitledConversation: 'Диалог без названия',
@@ -14,10 +14,10 @@ export default {
     },
     welcomeTitle: 'Чем помочь?',
     agentWelcomeDesc: 'Проверьте настройки этого агента, смените модель или узнайте, в каких базах знаний он может искать.',
-    welcomeDesc: 'Помогу разобраться в WeKnora, упорядочить знания и документы, настроить агентов, инструменты и автоматизации.',
+    welcomeDesc: 'Помогу разобраться в WeKnora-Plus, упорядочить знания и документы, настроить агентов, инструменты и автоматизации.',
     help: {
       label: 'О помощнике',
-      title: 'Что умеет помощник WeKnora',
+      title: 'Что умеет помощник WeKnora-Plus',
       identity: 'Помощник действует от вашего имени. Он видит и меняет только то, что позволяет ваша роль в этом пространстве.',
       page: 'Открываясь, он берёт текущую страницу: может разобрать её содержимое, настроить агентов и автоматизации или заполнить формы. Кнопки он не нажимает и сам не сохраняет.',
       access: 'Под полем ввода можно сменить доступ: только чтение, подтверждение перед изменениями или автоматическое выполнение обратимых правок. Удаление всегда требует подтверждения, а потолок, заданный администратором, превысить нельзя.'
@@ -233,14 +233,14 @@ export default {
         q3: 'Is there a ready-made request example?'
       },
       'integration-mcpserver': {
-        description: 'I can explain how to expose WeKnora as an MCP server, and which tools it offers.',
-        q1: 'How do I offer WeKnora as an MCP server?',
+        description: 'I can explain how to expose WeKnora-Plus as an MCP server, and which tools it offers.',
+        q1: 'How do I offer WeKnora-Plus as an MCP server?',
         q2: 'How does an external client connect?',
         q3: 'Which tools does this server expose?'
       },
       'integration-cli': {
         description: 'I can walk you through installing and signing in to the CLI, and the common commands.',
-        q1: 'How do I install and sign in to the WeKnora CLI?',
+        q1: 'How do I install and sign in to the WeKnora-Plus CLI?',
         q2: 'What knowledge-base and chat operations can the CLI do?',
         q3: 'What are the most useful commands?'
       },
@@ -251,8 +251,8 @@ export default {
         q3: 'Where does text I select in the extension get sent?'
       },
       'integration-claw': {
-        description: 'I can explain how to connect WeKnora to Claw, and which skill to install.',
-        q1: 'How do I connect WeKnora to Claw?',
+        description: 'I can explain how to connect WeKnora-Plus to Claw, and which skill to install.',
+        q1: 'How do I connect WeKnora-Plus to Claw?',
         q2: 'Which skill do I need to install?',
         q3: 'What can I do in Claw after it is connected?'
       }
@@ -406,7 +406,7 @@ export default {
       documentSummary: 'Каковы ключевые выводы этого документа?',
       failedDocuments: 'Какие документы этой базы знаний не удалось разобрать?',
       recentActivity: 'Какие документы недавно загрузили или обновили?',
-      formats: 'Какие форматы документов поддерживает WeKnora?',
+      formats: 'Какие форматы документов поддерживает WeKnora-Plus?',
       createWiki: 'Как создать базу знаний Wiki?',
       agents: 'Для каких вопросов подходит каждый из этих агентов?',
       messageSources: 'На чём основан этот ответ?',
@@ -418,7 +418,7 @@ export default {
       modelSetup: 'Какие модели мне ещё нужно настроить?',
       mcpSetup: 'Как подключить MCP-сервис?',
       releaseHighlights: 'Что изменилось в текущей версии?',
-      gettingStarted: 'Что нужно настроить в WeKnora в первую очередь?',
+      gettingStarted: 'Что нужно настроить в WeKnora-Plus в первую очередь?',
       workflow: 'Как использовать вместе базы знаний, агентов и автоматизации?',
       knowledgeOverview: 'Какую информацию можно найти в каждой из этих баз знаний?',
       knowledgeType: 'Когда лучше использовать документы, FAQ или Wiki?',
@@ -488,9 +488,9 @@ export default {
   automation: {
     conversationNotice: 'Этот диалог выполняется автоматизацией. Отправка сообщений вручную недоступна. Обработайте ожидающие запросы выше.',
     title: 'Автоматизации',
-    description: 'Помощник WeKnora выполняет задачи по расписанию от вашего имени. О результатах и ожидающих подтверждениях вы получите уведомление.',
+    description: 'Помощник WeKnora-Plus выполняет задачи по расписанию от вашего имени. О результатах и ожидающих подтверждениях вы получите уведомление.',
     add: 'Новая автоматизация',
-    addHint: 'Или попросите ассистента WeKnora создать её',
+    addHint: 'Или попросите ассистента WeKnora-Plus создать её',
     paused: 'Приостановлена',
     scheduleEnded: 'Завершено',
     scheduleEndedHint: 'Время однократного запуска прошло. Запустите сейчас или измените время перед возобновлением.',
@@ -542,7 +542,7 @@ export default {
       sections: {
         basic: {
           title: 'Основное',
-          desc: 'Задачи выполняет помощник WeKnora. Для делегирования укажите в задаче агентов и порученную им работу.'
+          desc: 'Задачи выполняет помощник WeKnora-Plus. Для делегирования укажите в задаче агентов и порученную им работу.'
         },
         schedule: {
           title: 'Расписание',
@@ -1682,7 +1682,7 @@ export default {
     },
     hostApproval: {
       titleDelete: 'Подтвердите удаление файлов',
-      titleDenied: 'WeKnora хочет получить доступ к следующему каталогу',
+      titleDenied: 'WeKnora-Plus хочет получить доступ к следующему каталогу',
       titleGeneric: 'Нужно ваше подтверждение',
       command: 'Команда',
       cwd: 'Каталог',

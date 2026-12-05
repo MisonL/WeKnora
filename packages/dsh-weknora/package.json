@@ -5,7 +5,7 @@
     "access": "public",
     "registry": "https://registry.npmjs.org/"
   },
-  "description": "WeKnora knowledge retrieval tools for DeepSeek Harness (dsh): semantic search, document reading and RAG/agent answers over your own knowledge bases.",
+  "description": "WeKnora-Plus knowledge retrieval tools for DeepSeek Harness (dsh): semantic search, document reading and RAG/agent answers over your own knowledge bases.",
   "keywords": [
     "dsh",
     "dsh-plugin",
@@ -17,15 +17,15 @@
     "knowledge-base"
   ],
   "license": "MIT",
-  "author": "WeKnora",
-  "homepage": "https://github.com/Tencent/WeKnora/tree/main/packages/dsh-weknora",
+  "author": "WeKnora-Plus contributors",
+  "homepage": "https://github.com/MisonL/WeKnora-Plus/tree/main/packages/dsh-weknora",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/Tencent/WeKnora.git",
+    "url": "git+https://github.com/MisonL/WeKnora-Plus.git",
     "directory": "packages/dsh-weknora"
   },
   "bugs": {
-    "url": "https://github.com/Tencent/WeKnora/issues"
+    "url": "https://github.com/MisonL/WeKnora-Plus/issues"
   },
   "type": "module",
   "main": "./dist/index.js",

@@ -1,14 +1,22 @@
 services:
   frontend:
-    image: wechatopenai/weknora-ui:${WEKNORA_VERSION:-latest}
+    image: ${WEKNORA_OWNER:-wechatopenai}/weknora-ui:${WEKNORA_VERSION:-latest}
     # Multi-stage Dockerfile builds dist inside the image (no host npm required).
     # Optional: NPM_REGISTRY=https://registry.npmmirror.com docker compose build frontend
     # VITE_FRONTEND_COMMIT: start_all.sh / make docker-build-frontend inject git;
     # otherwise pass it explicitly or the system-info page shows "unknown".
     build:
       context: ./frontend
+      additional_contexts:
+        root: .
       args:
+        VITE_FRONTEND_VERSION: ${VITE_FRONTEND_VERSION:-unknown}
         VITE_FRONTEND_COMMIT: ${VITE_FRONTEND_COMMIT:-unknown}
+        RELEASE_TAG_ARG: ${RELEASE_TAG_ARG:-unknown}
+        RELEASE_VERSION_ARG: ${RELEASE_VERSION_ARG:-unknown}
+        UPSTREAM_VERSION_ARG: ${UPSTREAM_VERSION_ARG:-unknown}
+        UPSTREAM_COMMIT_ARG: ${UPSTREAM_COMMIT_ARG:-unknown}
+        COMMIT_ID_ARG: ${COMMIT_ID_ARG:-unknown}
         NPM_REGISTRY: ${NPM_REGISTRY:-}
         NODE_MAX_OLD_SPACE_SIZE: ${NODE_MAX_OLD_SPACE_SIZE:-4096}
     container_name: WeKnora-frontend
@@ -37,7 +45,7 @@ services:
     restart: unless-stopped
 
   app:
-    image: wechatopenai/weknora-app:${WEKNORA_VERSION:-latest}
+    image: ${WEKNORA_OWNER:-wechatopenai}/weknora-app:${WEKNORA_VERSION:-latest}
     build:
       context: .
       dockerfile: docker/Dockerfile.app
@@ -49,6 +57,10 @@ services:
         # build` leave them unset (version falls back to the VERSION file,
         # the rest to "unknown").
         - VERSION_ARG=${VERSION_ARG:-}
+        - RELEASE_TAG_ARG=${RELEASE_TAG_ARG:-}
+        - RELEASE_VERSION_ARG=${RELEASE_VERSION_ARG:-}
+        - UPSTREAM_VERSION_ARG=${UPSTREAM_VERSION_ARG:-}
+        - UPSTREAM_COMMIT_ARG=${UPSTREAM_COMMIT_ARG:-}
         - COMMIT_ID_ARG=${COMMIT_ID_ARG:-}
         - BUILD_TIME_ARG=${BUILD_TIME_ARG:-}
     container_name: WeKnora-app
@@ -440,7 +452,7 @@ services:
   # Sandbox 镜像：仅用于 build/pull，非常驻。Docker 沙箱默认关闭，需
   # WEKNORA_SANDBOX_DOCKER_ENABLED=true 并挂载 docker.sock 后，app 才会按会话创建容器。
   sandbox:
-    image: wechatopenai/weknora-sandbox:${WEKNORA_VERSION:-latest}
+    image: ${WEKNORA_OWNER:-wechatopenai}/weknora-sandbox:${WEKNORA_VERSION:-latest}
     container_name: WeKnora-sandbox
     build:
       context: .
@@ -452,7 +464,7 @@ services:
     restart: "no"
 
   docreader:
-    image: wechatopenai/weknora-docreader:${WEKNORA_VERSION:-latest}
+    image: ${WEKNORA_OWNER:-wechatopenai}/weknora-docreader:${WEKNORA_VERSION:-latest}
     # start_all.sh supplies these when building from source; direct Compose
     # builds can set them explicitly to identify the resulting image.
     build:
@@ -463,6 +475,10 @@ services:
         - PLAYWRIGHT_DOWNLOAD_HOST=${PLAYWRIGHT_DOWNLOAD_HOST:-}
         - PLAYWRIGHT_WEBKIT_DOWNLOAD_HOST=${PLAYWRIGHT_WEBKIT_DOWNLOAD_HOST:-}
         - VERSION_ARG=${DOCREADER_VERSION:-unknown}
+        - RELEASE_TAG_ARG=${RELEASE_TAG_ARG:-unknown}
+        - RELEASE_VERSION_ARG=${RELEASE_VERSION_ARG:-unknown}
+        - UPSTREAM_VERSION_ARG=${UPSTREAM_VERSION_ARG:-unknown}
+        - UPSTREAM_COMMIT_ARG=${UPSTREAM_COMMIT_ARG:-unknown}
         - COMMIT_ID_ARG=${DOCREADER_COMMIT_ID:-unknown}
     container_name: WeKnora-docreader
     # docreader gRPC ships without auth/TLS and is only consumed by the app
