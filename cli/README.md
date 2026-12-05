@@ -6,13 +6,13 @@ ask streaming RAG questions from your terminal or from an AI agent.
 
 ```bash
 $ weknora --help
-Command-line client for the WeKnora RAG server. Manage knowledge bases
+Command-line client for the WeKnora-Plus RAG server. Manage knowledge bases
 and documents, run hybrid search, chat with grounded answers, or expose
 a curated read-only MCP tool surface for AI agents.
 
 Available Commands:
   agent       Manage custom agents (CRUD + status/check)
-  api         Make a raw API request to the WeKnora server
+  api         Make a raw API request to the WeKnora-Plus server
   auth        Manage authentication credentials and profiles
   chat        Ask a streaming RAG question against a knowledge base
   chunk       Manage document chunks (RAG retrieval debug)
@@ -92,7 +92,7 @@ mkdir -p "$HOME/.local/bin" && mv weknora "$HOME/.local/bin/"
 ## 5-minute quickstart
 
 ```bash
-# 1. Register your WeKnora server as a profile and make it active
+# 1. Register your WeKnora-Plus server as a profile and make it active
 weknora profile add prod --host https://kb.example.com --use
 
 # 2. Authenticate the active profile (interactive password prompt)
@@ -145,7 +145,7 @@ weknora agent check ag_abc     # deep: probes every KB in the agent's scope
 
 ### Agent quick start
 
-For AI agents (any MCP-capable host) integrating WeKnora:
+For AI agents (any MCP-capable host) integrating WeKnora-Plus:
 
 1. Install: build from source (see [Install](#install))
 2. Authenticate. In a sandbox / CI, the **stateless** path needs no `auth login`
@@ -170,7 +170,7 @@ For AI agents (any MCP-capable host) integrating WeKnora:
    any destructive call.
 
 **Bundled Agent Skills.** This CLI ships [Agent Skills](https://agentskills.io/specification)
-under [`skills/`](skills/) that teach an agent to drive WeKnora without trial and error:
+under [`skills/`](skills/) that teach an agent to drive WeKnora-Plus without trial and error:
 
 - [`weknora-shared`](skills/weknora-shared/SKILL.md) — **read first**: auth/profile
   sequence, `--kb` resolution, the JSON-envelope + exit-code contract, the exit-10
