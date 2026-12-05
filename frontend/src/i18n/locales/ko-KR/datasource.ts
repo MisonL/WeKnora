@@ -361,7 +361,7 @@ export default {
       capabilityMessageHistory: '메시지 기록',
       capabilityMessageHistoryHint: '워크스페이스 채팅 기록 검색과 채팅 기록 통계 조회를 허용합니다. 워크스페이스 설정 권한은 부여하지 않습니다.',
       capabilityManageModels: '모델 관리',
-      capabilityManageModelsHint: '모델 설정, 자격 증명, 연결 테스트 및 WeKnora-PlusCloud 자격 증명을 관리합니다.',
+      capabilityManageModelsHint: '모델 설정, 자격 증명, 연결 테스트 및 WeKnora Cloud 자격 증명을 관리합니다.',
       capabilityManageMcpServices: 'MCP 서비스 관리',
       capabilityManageMcpServicesHint: 'MCP 서비스, 자격 증명, 도구 승인 정책 및 이 주체의 OAuth 상태를 관리합니다.',
       capabilityManageDatasources: '데이터 소스 관리',

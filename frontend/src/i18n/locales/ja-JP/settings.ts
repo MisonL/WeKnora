@@ -624,12 +624,12 @@ export default {
       fillRequired: 'APPIDとAPPSECRETを入力してください',
       saveSuccess: '認証情報を保存しました',
       saveFailed: '認証情報の保存に失敗しました',
-      credentialConfigured: 'WeKnora-PlusCloudの認証情報は設定済みです。',
+      credentialConfigured: 'WeKnora Cloudの認証情報は設定済みです。',
       credentialExpired: '認証情報が無効になりました。再設定してください。',
-      credentialUnconfigured: 'WeKnora-PlusCloudの認証情報が未設定です。先にAPPIDとAPPSECRETを設定してください。',
+      credentialUnconfigured: 'WeKnora Cloudの認証情報が未設定です。先にAPPIDとAPPSECRETを設定してください。',
       checkingStatus: '認証情報のステータスを確認中...',
       goToSettings: '設定へ移動',
-      modelHintConfigured: 'WeKnora-PlusCloudの認証情報は設定済みです。対応モデルは以下を参照してください:',
+      modelHintConfigured: 'WeKnora Cloudの認証情報は設定済みです。対応モデルは以下を参照してください:',
       modelHintDocsLink: 'APIドキュメント',
       modelsSection: {
         title: 'クラウドモデル',
@@ -649,10 +649,10 @@ export default {
       addModelsFailed: 'モデルの追加に失敗しました',
       addModelsEmbeddingFailed: '埋め込みモデルの接続テストに失敗し、ベクトルの次元数を検出できませんでした',
       addModelsDisplayName: {
-        chat: 'WeKnora-PlusCloud Chat',
-        embedding: 'WeKnora-PlusCloud Embedding',
-        rerank: 'WeKnora-PlusCloud ReRank',
-        vllm: 'WeKnora-PlusCloud Vision'
+        chat: 'WeKnora Cloud Chat',
+        embedding: 'WeKnora Cloud Embedding',
+        rerank: 'WeKnora Cloud ReRank',
+        vllm: 'WeKnora Cloud Vision'
       }
     },
     system: 'システム設定',

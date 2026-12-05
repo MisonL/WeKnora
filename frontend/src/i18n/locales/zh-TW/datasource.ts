@@ -361,7 +361,7 @@ export default {
       capabilityMessageHistory: '訊息歷史',
       capabilityMessageHistoryHint: '允許檢索空間聊天歷史並讀取聊天歷史統計；不授予空間設定權限。',
       capabilityManageModels: '管理模型',
-      capabilityManageModelsHint: '允許管理模型設定、模型憑據、模型連通性測試和 WeKnora-PlusCloud 憑據。',
+      capabilityManageModelsHint: '允許管理模型設定、模型憑據、模型連通性測試和 WeKnora Cloud 憑據。',
       capabilityManageMcpServices: '管理 MCP 服務',
       capabilityManageMcpServicesHint: '允許管理 MCP 服務、憑據、工具審批策略和該主體的 OAuth 授權狀態。',
       capabilityManageDatasources: '管理資料源',

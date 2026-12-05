@@ -624,12 +624,12 @@ export default {
       fillRequired: 'Please fill in APPID and APPSECRET',
       saveSuccess: 'Credentials saved successfully',
       saveFailed: 'Failed to save credentials',
-      credentialConfigured: 'WeKnora-PlusCloud credentials configured.',
+      credentialConfigured: 'WeKnora Cloud credentials configured.',
       credentialExpired: 'Credentials expired. Please reconfigure.',
-      credentialUnconfigured: 'WeKnora-PlusCloud credentials not configured. Please set up APPID and APPSECRET first.',
+      credentialUnconfigured: 'WeKnora Cloud credentials not configured. Please set up APPID and APPSECRET first.',
       checkingStatus: 'Checking credential status...',
       goToSettings: 'Go to Settings',
-      modelHintConfigured: 'WeKnora-PlusCloud credentials configured. See supported models in',
+      modelHintConfigured: 'WeKnora Cloud credentials configured. See supported models in',
       modelHintDocsLink: 'API docs',
       modelsSection: {
         title: 'Cloud Models',
@@ -649,10 +649,10 @@ export default {
       addModelsFailed: 'Failed to add models',
       addModelsEmbeddingFailed: 'Embedding connection test failed; could not detect vector dimension',
       addModelsDisplayName: {
-        chat: 'WeKnora-PlusCloud Chat',
-        embedding: 'WeKnora-PlusCloud Embedding',
-        rerank: 'WeKnora-PlusCloud ReRank',
-        vllm: 'WeKnora-PlusCloud Vision'
+        chat: 'WeKnora Cloud Chat',
+        embedding: 'WeKnora Cloud Embedding',
+        rerank: 'WeKnora Cloud ReRank',
+        vllm: 'WeKnora Cloud Vision'
       }
     },
     system: 'System Settings',
