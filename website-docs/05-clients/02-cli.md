@@ -62,8 +62,8 @@ flowchart TB
 目前受支持的安装方式是从源码构建，尚未提供预编译二进制或 `go install` 安装方式。
 
 ```bash
-git clone https://github.com/Tencent/WeKnora.git
-cd WeKnora/cli
+git clone https://github.com/MisonL/WeKnora-Plus.git
+cd WeKnora-Plus/cli
 go build -o weknora .
 sudo mv weknora /usr/local/bin/   # 或放到任意 $PATH 目录
 ```

@@ -81,12 +81,12 @@ function tokenize(text: string): string[] {
   return tokens
 }
 
-const repo = 'https://github.com/Tencent/WeKnora'
+const repo = 'https://github.com/MisonL/WeKnora-Plus'
 
 export default withMermaid(
   defineConfig({
     title: 'WeKnora-Plus',
-    titleTemplate: ':title · WeKnora 文档',
+    titleTemplate: ':title · WeKnora-Plus 文档',
     description: 'WeKnora-Plus 文档（基于 Tencent/WeKnora）：部署、配置、功能说明、API 参考与二次开发',
     lang: 'zh-CN',
     base: '/docs/',
@@ -104,7 +104,7 @@ export default withMermaid(
       ['link', { rel: 'icon', href: '/docs/favicon.ico', type: 'image/x-icon' }],
       ['meta', { name: 'theme-color', content: '#101f38' }],
       ['meta', { property: 'og:type', content: 'website' }],
-      ['meta', { property: 'og:title', content: 'WeKnora 文档' }],
+      ['meta', { property: 'og:title', content: 'WeKnora-Plus 文档' }],
       [
         'meta',
         {
@@ -188,7 +188,7 @@ export default withMermaid(
       },
 
       footer: {
-        message: `基于 WeKnora ${repoVersionLabel} 源码整理 · MIT License`,
+        message: `基于 WeKnora-Plus ${repoVersionLabel} 源码整理 · MIT License`,
         copyright: '© Tencent WeKnora',
       },
     },

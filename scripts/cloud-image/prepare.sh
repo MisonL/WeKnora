@@ -7,6 +7,11 @@
 #   WEKNORA_REF              要拉取的 git ref (tag / branch / commit), 默认 main
 #   WEKNORA_DIR              部署目录, 默认 /opt/WeKnora
 #   WEKNORA_REPO             仓库地址, 默认 https://github.com/MisonL/WeKnora-Plus
+#   WEKNORA_OWNER            镜像命名空间 (registry 前缀 + 组织), 默认 wechatopenai (上游
+#                            Tencent 官方镜像)。WeKnora-Plus 还没有公共镜像 registry:
+#                            fork 的 weknora-plus-v* tag 在 wechatopenai 下不存在, 用 fork
+#                            ref 制镜像时必须把这里设成你自己推送 fork 镜像的 namespace,
+#                            否则脚本会直接拒绝, 不会拿上游镜像冒充 fork 运行时。
 #   WEKNORA_GH_PROXY         GitHub 加速前缀, 默认空。中国大陆机器可设
 #                            https://gh-proxy.com/ 或 https://ghfast.top/
 #                            (实际下载地址变成 ${WEKNORA_GH_PROXY}${WEKNORA_REPO}/archive/...)
@@ -30,6 +35,7 @@ set -euo pipefail
 WEKNORA_REF="${WEKNORA_REF:-main}"
 WEKNORA_DIR="${WEKNORA_DIR:-/opt/WeKnora}"
 WEKNORA_REPO="${WEKNORA_REPO:-https://github.com/MisonL/WeKnora-Plus}"
+WEKNORA_OWNER="${WEKNORA_OWNER:-wechatopenai}"
 WEKNORA_GH_PROXY="${WEKNORA_GH_PROXY:-}"
 DOCKER_INSTALL_MIRROR="${DOCKER_INSTALL_MIRROR:-}"
 DOCKER_REGISTRY_MIRROR="${DOCKER_REGISTRY_MIRROR:-}"
@@ -170,7 +176,22 @@ if grep -qE '^WEKNORA_VERSION=' .env; then
 else
   echo "WEKNORA_VERSION=${WEKNORA_VERSION_VAL}" >>.env
 fi
+if grep -qE '^WEKNORA_OWNER=' .env; then
+  sed -i "s|^WEKNORA_OWNER=.*|WEKNORA_OWNER=${WEKNORA_OWNER}|" .env
+else
+  echo "WEKNORA_OWNER=${WEKNORA_OWNER}" >>.env
+fi
 echo "[prepare]   -> WEKNORA_VERSION=${WEKNORA_VERSION_VAL}"
+echo "[prepare]   -> WEKNORA_OWNER=${WEKNORA_OWNER}"
+
+# fork 的发布 tag 只存在于自建 namespace; 若仍指向上游 wechatopenai, docker compose pull
+# 要么 404, 要么(用上游同名 tag 时)把 fork 源码配上游镜像, 两者都不能默认放行。
+if [[ "${WEKNORA_REF}" == weknora-plus-v* && "${WEKNORA_OWNER}" == "wechatopenai" ]]; then
+  echo "[prepare] WEKNORA_REF=${WEKNORA_REF} 是 WeKnora-Plus 发布 tag, 但 WEKNORA_OWNER 仍是上游 wechatopenai。" >&2
+  echo "[prepare] WeKnora-Plus 尚未发布公共镜像; 请把 WEKNORA_OWNER 设为推送 fork 镜像的 namespace 后重试," >&2
+  echo "[prepare] 或改用上游 ref (main / v*) 制作上游镜像。" >&2
+  exit 1
+fi
 
 echo "[prepare] 4/6 拉取并启动默认 5 个常驻容器 (frontend/app/docreader/postgres/redis)"
 docker compose pull
