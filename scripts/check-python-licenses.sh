@@ -19,6 +19,7 @@ uv run --with pip-licenses==5.0.0 pip-licenses --format=json --with-license-file
 # so it must run inside the project environment (uv run), not system python3.
 uv run --with pip-licenses==5.0.0 python - "${tmp}/licenses.json" "${allowlist}" "${inventory}" <<'PY'
 import json
+import re
 import sys
 import importlib.metadata as importlib_metadata
 
@@ -46,6 +47,38 @@ def is_lgpl(lowered):
     return 'lgpl' in lowered or 'lesser general public license' in lowered
 
 
+# License prose (a License-File body or a legacy License field carrying the
+# full text) must never be substring-matched: GPLv3 body text mentions "LGPL"
+# and contains words like "permit" (which contains the MIT token), so prose
+# would slip past the copyleft guard. Long values are therefore reduced to a
+# recognizable license title; unrecognized prose becomes an empty string and
+# fails the gate (fail closed).
+LICENSE_TITLE_PATTERNS = [
+    (r'gnu affero general public license', 'GNU Affero General Public License'),
+    (r'gnu lesser general public license', 'GNU Lesser General Public License'),
+    (r'gnu general public license', 'GNU General Public License'),
+    (r'the mit license|\bmit license', 'MIT License'),
+    (r'\bapache license', 'Apache License 2.0'),
+    (r'\bmozilla public license', 'Mozilla Public License 2.0'),
+    (r'\bisc license', 'ISC License'),
+    (r'\bbsd[ -]', 'BSD License'),
+]
+MAX_IDENTIFIER_LENGTH = 200
+
+
+def classify_license_text(text):
+    if not text:
+        return ''
+    collapsed = ' '.join(text.split())
+    if len(collapsed) <= MAX_IDENTIFIER_LENGTH:
+        return collapsed
+    head = collapsed[:400].lower()
+    for pattern, label in LICENSE_TITLE_PATTERNS:
+        if re.search(pattern, head):
+            return label
+    return ''
+
+
 def resolve_metadata_license(name):
     """Fallback when pip-licenses reports UNKNOWN: read the distribution
     metadata directly (PEP 639 License-Expression, legacy License field,
@@ -64,7 +97,9 @@ def resolve_metadata_license(name):
         if classifier.startswith('License ::'):
             return classifier.rsplit('::', 1)[-1].strip()
     # Some wheels (docx2txt 0.9) carry only License-File metadata. Read the
-    # beginning of that file through the distribution reader; whatever text it
+    # beginning of that file through the distribution reader; the result is
+    # reduced to a bounded identifier by classify_license_text (prose never
+    # reaches the matching logic); whatever text it
     # yields still faces the GPL guard and the allowlist below.
     try:
         dist = importlib_metadata.distribution(name)
@@ -80,7 +115,7 @@ def resolve_metadata_license(name):
                 except OSError:
                     continue
                 if text.strip():
-                    return text[:2048]
+                    return text[:4096]
     except importlib_metadata.PackageNotFoundError:
         pass
     return ''
@@ -96,6 +131,7 @@ for entry in entries:
     license_text = (entry.get('License') or '').strip()
     if not license_text or license_text.upper() == 'UNKNOWN':
         license_text = resolve_metadata_license(name)
+    license_text = classify_license_text(license_text)
     lowered = license_text.lower()
     # Keep the evidence line readable when the fallback returned a license file
     # body rather than a short identifier.
