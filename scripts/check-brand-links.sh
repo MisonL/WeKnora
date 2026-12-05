@@ -36,6 +36,12 @@ if git grep -nE 'X-WeKnora-Plus|localStorage\.[a-zA-Z]*[gG]et\("weknora-plus' --
     report "branded rename leaked into a protocol header or storage key"
 fi
 
+# A blind WeKnora -> WeKnora-Plus sed applied over already-renamed text
+# produces WeKnora-Plus-Plus / plus-v...-Plus. No legitimate string doubles.
+if git grep -n 'Plus-Plus' -- . ':!scripts/check-brand-links.sh' >&2; then
+    report "double-Plus rename artifact found"
+fi
+
 # Swagger metadata must carry the fork name; docs/swagger* are generated from
 # cmd/server/main.go, so a stale generation is a real drift signal.
 if ! grep -q 'WeKnora-Plus API' docs/docs.go; then
