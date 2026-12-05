@@ -20,7 +20,9 @@ if git grep -nE 'github\.com/MisonL/WeKnora([^A-Za-z-]|$)|Mison/WeKnora([^A-Za-z
     report "old fork repository URL found"
 fi
 
-# Old pre-Plus tag prefix in current-facing files.
+# Old pre-Plus tag prefix in current-facing files. UPGRADE.md is excluded on
+# purpose: it documents the legacy r33 rollback path, which must keep the old
+# tag spelled out.
 if git grep -n 'v0\.9\.1-oss-sts-r' -- \
     README.md README_CN.md README_JA.md README_KO.md \
     .github deploy helm scripts docker-compose.yml docs \
@@ -38,14 +40,21 @@ fi
 
 # A blind WeKnora -> WeKnora-Plus sed applied over already-renamed text
 # produces WeKnora-Plus-Plus / plus-v...-Plus. No legitimate string doubles.
-if git grep -n 'Plus-Plus' -- . ':!scripts/check-brand-links.sh' >&2; then
+if git grep -niE 'plus-plus' -- . ':!scripts/check-brand-links.sh' >&2; then
     report "double-Plus rename artifact found"
 fi
 
 # Swagger metadata must carry the fork name; docs/swagger* are generated from
-# cmd/server/main.go, so a stale generation is a real drift signal.
+# cmd/server/main.go, so a stale generation in any of the three artifacts is a
+# real drift signal.
 if ! grep -q 'WeKnora-Plus API' docs/docs.go; then
     report "docs/docs.go swagger title is not WeKnora-Plus"
+fi
+if ! grep -q 'WeKnora-Plus API' docs/swagger.yaml; then
+    report "docs/swagger.yaml title is not WeKnora-Plus"
+fi
+if ! grep -qF '"title": "WeKnora-Plus API"' docs/swagger.json; then
+    report "docs/swagger.json title is not WeKnora-Plus"
 fi
 
 # Website docs must send edit/social/clone traffic to the fork; the Go module
@@ -53,7 +62,7 @@ fi
 if ! grep -q "const repo = 'https://github.com/MisonL/WeKnora-Plus'" website-docs/.vitepress/config.mts; then
     report "website-docs vitepress repo anchor is not the fork"
 fi
-if git grep -n 'git clone https://github.com/Tencent/WeKnora' -- website-docs >&2; then
+if git grep -nE 'git clone (https://github\.com/|git@github\.com:)Tencent/WeKnora' -- website-docs >&2; then
     report "website-docs instructs cloning the upstream repository"
 fi
 

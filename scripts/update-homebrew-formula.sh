@@ -32,7 +32,7 @@ fetch_sha256() {
     local file="$1"
     local url="${BASE_URL}/${file}.sha256"
     local sha
-    sha=$(curl -sSL "${url}" | awk '{print $1}')
+    sha=$(curl -fsSL --connect-timeout 10 --max-time 30 "${url}" | awk '{print $1}')
     if [ -z "${sha}" ] || [ "${#sha}" -ne 64 ]; then
         echo "Error: Failed to fetch sha256 from ${url}" >&2
         exit 1

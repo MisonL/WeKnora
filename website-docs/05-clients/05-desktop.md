@@ -67,7 +67,7 @@ flowchart LR
 
 `wails.Run(&options.App{...})` 的关键配置（见 `cmd/desktop/main.go`）：
 
-- 标题 `WeKnora Lite`，初始尺寸 **1280 × 800**，可调整大小，启动即显示。
+- 窗口标题 `WeKnora-Plus Lite`（`cmd/desktop/main_bindings.go`），初始尺寸 **1280 × 800**，可调整大小，启动即显示。
 - `AssetServer.Handler` 使用反向代理指向内嵌后端 —— **前端资源并非 Go embed，而是后端 `./web` 目录（打包在 `.app/Contents/Resources/web`）提供的 SPA**。
 - macOS 专属：`mac.TitleBarHiddenInset()` 隐藏式标题栏，WebView 不透明。
 - 应用菜单：`About WeKnora-Plus Lite`（含 "Open GitHub" 按钮，指向 `https://github.com/MisonL/WeKnora-Plus`）、`Check for Updates...`、`Quit`（Cmd+Q）、标准 Edit 菜单、`View > Reload`（Cmd+R，向前端发送 `app:reload` 事件）。
@@ -144,14 +144,23 @@ flowchart LR
 
 ```json
 {
-  "name": "WeKnora Lite",
+  "name": "WeKnora-Plus Lite",
   "outputfilename": "WeKnora Lite",
   "frontend:dir": "../../frontend",
   "wailsjsdir": "../../frontend/src",
   "build:tags": "desktop",
-  "info": { "companyName": "Tencent", "productName": "WeKnora Lite", "productVersion": "1.0.0" },
+  "author": { "name": "WeKnora-Plus contributors", "email": "" },
+  "info": {
+    "companyName": "WeKnora-Plus contributors",
+    "productName": "WeKnora-Plus Lite",
+    "productVersion": "1.0.0",
+    "copyright": "Copyright 2026 WeKnora-Plus contributors",
+    "comments": "WeKnora-Plus Desktop Edition"
+  },
   "mac": { "category": "public.app-category.productivity", "titlebar": "hiddenInset" }
 }
+
+> `outputfilename` 有意保留 `WeKnora Lite`：它决定 `.app` 与 tarball 的产物文件名，改名会打断既有打包/下载路径；窗口标题与 About 使用 `productName`（WeKnora-Plus Lite）。
 ```
 
 要点：
