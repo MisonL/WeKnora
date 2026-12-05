@@ -164,7 +164,7 @@ https://github.com/user-attachments/assets/de0e490a-e738-405e-bb3a-64b63edd7278
 
 ```bash
 git clone https://github.com/MisonL/WeKnora-Plus.git
-cd WeKnora
+cd WeKnora-Plus
 cp .env.example .env    # 按需编辑 .env，详见文件内注释
 docker compose pull     # 拉取最新镜像
 docker compose up -d    # 启动核心服务

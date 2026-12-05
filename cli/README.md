@@ -52,13 +52,13 @@ your OS/architecture, verifies SHA-256, installs `weknora`, and refreshes the
 bundled Agent Skills:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/MisonL/WeKnora-Plus/main/scripts/install.sh | bash
+curl -fsSL https://github.com/MisonL/WeKnora-Plus/releases/latest/download/install.sh | bash
 ```
 
 Upgrade later with the same script:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/MisonL/WeKnora-Plus/main/scripts/install.sh | bash -s -- --upgrade
+curl -fsSL https://github.com/MisonL/WeKnora-Plus/releases/latest/download/install.sh | bash -s -- --upgrade
 ```
 
 Use `WEKNORA_VERSION=weknora-plus-v0.9.1-r34` to pin a release, or set
@@ -67,7 +67,7 @@ Use `WEKNORA_VERSION=weknora-plus-v0.9.1-r34` to pin a release, or set
 Windows PowerShell:
 
 ```powershell
-irm https://raw.githubusercontent.com/MisonL/WeKnora-Plus/main/scripts/install.ps1 -OutFile "$env:TEMP\install-weknora.ps1"
+irm https://github.com/MisonL/WeKnora-Plus/releases/latest/download/install.ps1 -OutFile "$env:TEMP\install-weknora.ps1"
 & "$env:TEMP\install-weknora.ps1"
 ```
 

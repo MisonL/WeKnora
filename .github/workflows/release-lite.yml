@@ -15,7 +15,7 @@ concurrency:
   cancel-in-progress: true
 
 permissions:
-  contents: write
+  contents: read
 
 env:
   GO_VERSION: "1.26"
@@ -34,7 +34,9 @@ jobs:
           fetch-tags: true
 
       - name: Validate release identity
-        run: bash scripts/validate-release.sh --tag "${{ inputs.tag || github.ref_name }}"
+        env:
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: bash scripts/validate-release.sh --tag "$TAG"
 
   # ── 1. Build frontend once, share as artifact (for Web CLI) ──
   build-frontend:
@@ -56,8 +58,17 @@ jobs:
       - name: Build frontend
         working-directory: frontend
         run: |
-          npm ci
-          npm run build
+          set -euo pipefail
+          RELEASE_VERSION="$(tr -d '\n\r' < ../RELEASE_TAG)"
+          RELEASE_VERSION="${RELEASE_VERSION#weknora-plus-v}"
+          COMMIT_ID="$(git -C .. rev-parse HEAD)"
+          VITE_FRONTEND_VERSION="${RELEASE_VERSION}" \
+          VITE_FRONTEND_COMMIT="${COMMIT_ID}" \
+            npm ci
+          VITE_FRONTEND_VERSION="${RELEASE_VERSION}" \
+          VITE_FRONTEND_COMMIT="${COMMIT_ID}" \
+            npm run build
+          grep -rq "${RELEASE_VERSION}" dist/assets || { echo "frontend version not injected" >&2; exit 1; }
 
       - uses: actions/upload-artifact@v7
         with:
@@ -107,8 +118,10 @@ jobs:
       - name: Resolve version
         id: ver
         shell: bash
+        env:
+          TAG_INPUT: ${{ inputs.tag || github.ref_name }}
         run: |
-          TAG="${{ inputs.tag || github.ref_name }}"
+          TAG="$TAG_INPUT"
           VERSION="${TAG#weknora-plus-v}"
           echo "release_tag=${TAG}" >> "$GITHUB_OUTPUT"
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
@@ -135,15 +148,24 @@ jobs:
           cp LICENSE NOTICE THIRD_PARTY_NOTICES.md README.md "$NAME/"
           cp scripts/install.sh scripts/install.ps1 "$NAME/"
           if [ "$GOOS" = windows ]; then
-            powershell -NoProfile -Command "Compress-Archive -Path '$NAME' -DestinationPath 'out/$NAME.zip'"
+            NAME="$NAME" powershell -NoProfile -Command 'Compress-Archive -Path $env:NAME -DestinationPath ("out/" + $env:NAME + ".zip")'
           else
             tar -czf "out/$NAME.tar.gz" "$NAME"
           fi
-          if command -v sha256sum >/dev/null 2>&1; then
-            (cd out && sha256sum "$NAME."* > "$NAME.sha256")
-          else
-            (cd out && shasum -a 256 "$NAME."* > "$NAME.sha256")
-          fi
+          # Canonical sidecar: "<64-hex>  <basename>" with no path or "*"
+          # prefix. Installers parse exactly that shape on every platform.
+          (
+            cd out
+            for f in "$NAME.tar.gz" "$NAME.zip"; do
+              [ -f "$f" ] || continue
+              if command -v sha256sum >/dev/null 2>&1; then
+                h="$(sha256sum "$f" | awk '{print $1}')"
+              else
+                h="$(shasum -a 256 "$f" | awk '{print $1}')"
+              fi
+              printf '%s  %s\n' "$h" "$(basename "$f")"
+            done > "$NAME.sha256"
+          )
 
       - uses: actions/upload-artifact@v7
         with:
@@ -197,8 +219,10 @@ jobs:
 
       - name: Resolve version
         id: ver
+        env:
+          TAG_INPUT: ${{ inputs.tag || github.ref_name }}
         run: |
-          TAG="${{ inputs.tag || github.ref_name }}"
+          TAG="$TAG_INPUT"
           VERSION="${TAG#weknora-plus-v}"
           echo "release_tag=${TAG}" >> "$GITHUB_OUTPUT"
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
@@ -325,8 +349,10 @@ jobs:
       - name: Resolve version
         id: ver
         shell: bash
+        env:
+          TAG_INPUT: ${{ inputs.tag || github.ref_name }}
         run: |
-          TAG="${{ inputs.tag || github.ref_name }}"
+          TAG="$TAG_INPUT"
           VERSION="${TAG#weknora-plus-v}"
           echo "release_tag=${TAG}" >> "$GITHUB_OUTPUT"
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
@@ -347,6 +373,8 @@ jobs:
           export EDITION=lite
           export GOLANG_PROTOBUF_REGISTRATION_CONFLICT=warn
           eval "$(./scripts/get_version.sh env)"
+          export VITE_FRONTEND_VERSION="${RELEASE_VERSION}"
+          export VITE_FRONTEND_COMMIT="${COMMIT_ID}"
           LDFLAGS="$(./scripts/get_version.sh ldflags) -X 'google.golang.org/protobuf/reflect/protoregistry.conflictPolicy=warn'"
           export CGO_CFLAGS="-Wno-deprecated-declarations"
           if [ "${{ runner.os }}" = "Windows" ]; then
@@ -457,6 +485,8 @@ jobs:
   release:
     needs: [validate, build-binary, build-desktop-app]
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v6
         with:
@@ -489,8 +519,10 @@ jobs:
 
       - name: Resolve version
         id: ver
+        env:
+          TAG_INPUT: ${{ inputs.tag || github.ref_name }}
         run: |
-          TAG="${{ inputs.tag || github.ref_name }}"
+          TAG="$TAG_INPUT"
           VERSION="${TAG#weknora-plus-v}"
           echo "release_tag=${TAG}" >> "$GITHUB_OUTPUT"
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
@@ -581,6 +613,8 @@ jobs:
   update-homebrew:
     needs: release
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v6
         with:
@@ -589,8 +623,10 @@ jobs:
 
       - name: Resolve version
         id: ver
+        env:
+          TAG_INPUT: ${{ inputs.tag || github.ref_name }}
         run: |
-          TAG="${{ inputs.tag || github.ref_name }}"
+          TAG="$TAG_INPUT"
           VERSION="${TAG#weknora-plus-v}"
           echo "release_tag=${TAG}" >> "$GITHUB_OUTPUT"
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
@@ -599,7 +635,7 @@ jobs:
         run: sleep 15
 
       - name: Update Formula
-        run: ./scripts/update-homebrew-formula.sh "${{ steps.ver.outputs.version }}"
+        run: ./scripts/update-homebrew-formula.sh "${{ steps.ver.outputs.release_tag }}"
 
       - name: Commit and push
         run: |

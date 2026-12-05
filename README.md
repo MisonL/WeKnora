@@ -163,7 +163,7 @@ Requires [Docker](https://www.docker.com/), [Docker Compose](https://docs.docker
 
 ```bash
 git clone https://github.com/MisonL/WeKnora-Plus.git
-cd WeKnora
+cd WeKnora-Plus
 cp .env.example .env    # Edit .env as needed, see comments in the file
 docker compose pull     # Pull the latest images
 docker compose up -d    # Start core services

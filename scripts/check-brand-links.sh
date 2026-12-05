@@ -15,8 +15,8 @@ report() {
 }
 
 # Old fork repository URLs outside the history files.
-if git grep -nE 'github\.com/MisonL/WeKnora([^A-Za-z-]|$)|gitlab-base\.qdama\.cn/Mison/WeKnora([^A-Za-z-]|$)' -- \
-    . ':!FORK.md' ':!RELEASES.md' ':!CHANGELOG.md' >&2; then
+if git grep -nE 'github\.com/MisonL/WeKnora([^A-Za-z-]|$)|Mison/WeKnora([^A-Za-z-]|$)' -- \
+    . ':!FORK.md' ':!RELEASES.md' ':!CHANGELOG.md' ':!scripts/check-brand-links.sh' >&2; then
     report "old fork repository URL found"
 fi
 

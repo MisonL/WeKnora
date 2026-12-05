@@ -74,6 +74,15 @@ func parseReleaseVersion(value string) (releaseVersion, bool) {
 	return parsed, true
 }
 
+// normalizeReleaseTag accepts both the historical "vX.Y.Z" tags and the
+// fork's "weknora-plus-vX.Y.Z-rN" tags without double-prefixing the latter.
+func normalizeReleaseTag(tag string) string {
+	if strings.HasPrefix(tag, "v") || strings.HasPrefix(tag, "weknora-plus-v") {
+		return tag
+	}
+	return "v" + tag
+}
+
 func compareReleaseVersions(a, b releaseVersion) int {
 	if a.major != b.major {
 		if a.major > b.major {
@@ -201,10 +210,10 @@ func checkUpdate(ctx context.Context, currentVersion string, showUpToDate bool, 
 			return
 		}
 
-		latestVersion := release.TagName
-		if !strings.HasPrefix(latestVersion, "v") {
-			latestVersion = "v" + latestVersion
-		}
+		// parseReleaseVersion strips the fork prefix itself; adding a
+		// leading "v" here would produce "vweknora-plus-..." and make a
+		// real r34 tag unparseable.
+		latestVersion := normalizeReleaseTag(release.TagName)
 
 		if isNewerRelease(latestVersion, currentVersion) {
 				assetURL, assetName := findBestAsset(release.Assets, runtime.GOOS, runtime.GOARCH)

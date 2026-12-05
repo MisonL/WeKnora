@@ -92,6 +92,7 @@ Section
 
     ; Paths are relative to cmd/desktop/build/windows/installer.
     File "..\..\..\..\..\LICENSE"
+    File "..\..\..\..\..\NOTICE"
     File "..\..\..\..\..\THIRD_PARTY_NOTICES.md"
     SetOutPath "$INSTDIR\licenses"
     File /r "..\..\..\..\..\licenses\*"

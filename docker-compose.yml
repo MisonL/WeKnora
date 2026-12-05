@@ -57,6 +57,10 @@ services:
         # build` leave them unset (version falls back to the VERSION file,
         # the rest to "unknown").
         - VERSION_ARG=${VERSION_ARG:-}
+        - RELEASE_TAG_ARG=${RELEASE_TAG_ARG:-}
+        - RELEASE_VERSION_ARG=${RELEASE_VERSION_ARG:-}
+        - UPSTREAM_VERSION_ARG=${UPSTREAM_VERSION_ARG:-}
+        - UPSTREAM_COMMIT_ARG=${UPSTREAM_COMMIT_ARG:-}
         - COMMIT_ID_ARG=${COMMIT_ID_ARG:-}
         - BUILD_TIME_ARG=${BUILD_TIME_ARG:-}
     container_name: WeKnora-app

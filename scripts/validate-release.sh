@@ -78,13 +78,33 @@ check_migrations() {
 
 check_images() {
     local tag="$1" commit="$2" label_version label_revision
-    for image in ${APP_IMAGE:-} ${UI_IMAGE:-} ${DOCREADER_IMAGE:-}; do
-        [ -n "${image}" ] || continue
-        command -v docker >/dev/null 2>&1 || die "docker is required for --images"
+    local image
+    [ -n "${APP_IMAGE:-}" ] || die "APP_IMAGE is required for image checks"
+    [ -n "${UI_IMAGE:-}" ] || die "UI_IMAGE is required for image checks"
+    [ -n "${DOCREADER_IMAGE:-}" ] || die "DOCREADER_IMAGE is required for image checks"
+    command -v docker >/dev/null 2>&1 || die "docker is required for image checks"
+    for image in "${APP_IMAGE}" "${UI_IMAGE}" "${DOCREADER_IMAGE}"; do
+        docker image inspect "${image}" >/dev/null 2>&1 || die "image ${image} does not exist locally"
         label_version="$(docker image inspect "${image}" --format '{{index .Config.Labels "org.opencontainers.image.version"}}' 2>/dev/null || true)"
         label_revision="$(docker image inspect "${image}" --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' 2>/dev/null || true)"
         [ "${label_version}" = "${tag}" ] || die "${image} version label is '${label_version}', want ${tag}"
         [ "${label_revision}" = "${commit}" ] || die "${image} revision label is '${label_revision}', want ${commit}"
+    done
+}
+
+check_promoted_images() {
+    local rc_tag="$1" base_tag="$2" repo rc_ref base_ref rc_id base_id
+    [ -n "${PROMOTE_IMAGES:-}" ] || die "--promote requires PROMOTE_IMAGES=<repo[,repo...]> to compare image identities"
+    command -v docker >/dev/null 2>&1 || die "docker is required for --promote image comparison"
+    for repo in ${PROMOTE_IMAGES//,/ }; do
+        rc_ref="${repo}:${rc_tag}"
+        base_ref="${repo}:${base_tag}"
+        docker image inspect "${rc_ref}" >/dev/null 2>&1 || die "${rc_ref} does not exist locally"
+        docker image inspect "${base_ref}" >/dev/null 2>&1 || die "${base_ref} does not exist locally"
+        rc_id="$(docker image inspect "${rc_ref}" --format '{{.Id}}')"
+        base_id="$(docker image inspect "${base_ref}" --format '{{.Id}}')"
+        [ "${rc_id}" = "${base_id}" ] || die "${rc_ref} (${rc_id}) and ${base_ref} (${base_id}) are different images"
+        echo "validate-release: ${repo} ${rc_tag} == ${base_tag} (${rc_id})"
     done
 }
 
@@ -121,11 +141,30 @@ case "${mode}" in
         rc_commit="$(git rev-parse "${target}^{commit}")"
         base_commit="$(git rev-parse "${TAG_BASE}^{commit}")"
         [ "${rc_commit}" = "${base_commit}" ] || die "${target} and ${TAG_BASE} point to different commits"
+        check_promoted_images "${target}" "${TAG_BASE}"
         echo "validate-release: ${target} can be promoted to ${TAG_BASE} (${base_commit})"
         ;;
     rollback)
-        parse_tag "${target}"
-        check_migrations "${target}" || exit 2
+        # Previous releases may predate the WeKnora-Plus tag scheme.
+        legacy_tag_re='^v([0-9]+\.[0-9]+\.[0-9]+)-oss-sts-r([0-9]+)$'
+        if [[ "${target}" =~ ${legacy_tag_re} ]]; then
+            :
+        else
+            parse_tag "${target}"
+        fi
+        git rev-parse --verify "${target}^{commit}" >/dev/null 2>&1 || die "tag ${target} does not exist"
+        current_tag="$(tr -d '\n\r' < RELEASE_TAG 2>/dev/null || true)"
+        if [ -n "${current_tag}" ] && git rev-parse --verify "${current_tag}^{commit}" >/dev/null 2>&1; then
+            rollback_target="${current_tag}"
+        else
+            rollback_target="HEAD"
+        fi
+        echo "validate-release: migrations ${target}..${rollback_target}"
+        if git diff --name-only "${target}..${rollback_target}" -- migrations | grep -q .; then
+            echo "validate-release: migrations changed between ${target} and ${rollback_target}; UPGRADE.md full-state gate is required" >&2
+            exit 2
+        fi
+        echo "validate-release: no migration changes between ${target} and ${rollback_target}; image-only rollback is possible"
         ;;
     images)
         parse_tag "${target}"

@@ -2,7 +2,7 @@
 
 All notable changes to this project will be documented in this file.
 
-## [WeKnora-Plus r34] - 2026-12-03
+## [WeKnora-Plus r34] - 2026-12-04
 
 ### Changed
 

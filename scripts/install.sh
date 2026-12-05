@@ -2,7 +2,7 @@
 # Install (or upgrade) the WeKnora-Plus CLI and bundled Agent Skills.
 #
 # Usage:
-#   curl -fsSL https://raw.githubusercontent.com/MisonL/WeKnora-Plus/main/scripts/install.sh | bash
+#   curl -fsSL https://github.com/MisonL/WeKnora-Plus/releases/latest/download/install.sh | bash
 #   curl -fsSL .../install.sh | bash -s -- --upgrade
 #
 # Environment overrides:
@@ -17,6 +17,11 @@ BINARY="weknora"
 INSTALL_DIR="${WEKNORA_INSTALL_DIR:-$HOME/.local/bin}"
 SKILLS_DIR="${WEKNORA_SKILLS_DIR:-$HOME/.agents/skills}"
 RELEASES_URL="${WEKNORA_RELEASES_URL:-https://api.github.com/repos/${REPO}/releases}"
+# Optional token; anonymous GitHub API calls are rate-limited per IP.
+auth_args=()
+if [ -n "${GITHUB_TOKEN:-}" ]; then
+    auth_args=(-H "Authorization: Bearer ${GITHUB_TOKEN}")
+fi
 UPGRADE=0
 
 for arg in "$@"; do
@@ -53,10 +58,10 @@ case "${os}" in
 esac
 
 if [ -n "${WEKNORA_VERSION:-}" ]; then
-    release_json="$(curl -fsSL --connect-timeout 10 --max-time 60 "${RELEASES_URL}/tags/${WEKNORA_VERSION}")" \
+    release_json="$(curl -fsSL --connect-timeout 10 --max-time 60 "${auth_args[@]}" "${RELEASES_URL}/tags/${WEKNORA_VERSION}")" \
         || fail "cannot download release metadata for ${WEKNORA_VERSION}"
 else
-    release_json="$(curl -fsSL --connect-timeout 10 --max-time 60 "${RELEASES_URL}/latest")" \
+    release_json="$(curl -fsSL --connect-timeout 10 --max-time 60 "${auth_args[@]}" "${RELEASES_URL}/latest")" \
         || fail "cannot download latest release metadata"
 fi
 
@@ -70,8 +75,8 @@ esac
 asset_prefix="weknora-cli_${tag}_${os}_${arch}"
 asset_name="${asset_prefix}.tar.gz"
 checksum_name="${asset_prefix}.sha256"
-asset_url="$(printf '%s\n' "${release_json}" | sed -n 's/.*"browser_download_url"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | grep -F "/${asset_name}$" | head -1)"
-checksum_url="$(printf '%s\n' "${release_json}" | sed -n 's/.*"browser_download_url"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | grep -F "/${checksum_name}$" | head -1)"
+asset_url="$(printf '%s\n' "${release_json}" | sed -n 's/.*"browser_download_url"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | grep -F "/${asset_name}" | head -1)"
+checksum_url="$(printf '%s\n' "${release_json}" | sed -n 's/.*"browser_download_url"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | grep -F "/${checksum_name}" | head -1)"
 [ -n "${asset_url}" ] && [ -n "${checksum_url}" ] || fail "release ${tag} has no ${asset_name} / ${checksum_name} assets"
 
 tmp="$(mktemp -d)"
@@ -79,7 +84,7 @@ trap 'rm -rf "${tmp}"' EXIT
 curl -fsSL --connect-timeout 10 --max-time 300 -o "${tmp}/${asset_name}" "${asset_url}" || fail "download failed: ${asset_name}"
 curl -fsSL --connect-timeout 10 --max-time 60 -o "${tmp}/${checksum_name}" "${checksum_url}" || fail "download failed: ${checksum_name}"
 
-expected="$(awk -v name="${asset_name}" '$2 == name { print $1 }' "${tmp}/${checksum_name}" | head -1)"
+expected="$(awk -v name="${asset_name}" '{ f=$2; sub(/^\*/,"",f); sub(/^.*\//,"",f); if (f == name) { print $1; exit } }' "${tmp}/${checksum_name}")"
 [ -n "${expected}" ] || fail "checksum file has no entry for ${asset_name}"
 if command -v sha256sum >/dev/null 2>&1; then
     actual="$(sha256sum "${tmp}/${asset_name}" | awk '{print $1}')"

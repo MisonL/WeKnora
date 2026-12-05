@@ -100,7 +100,7 @@ https://github.com/user-attachments/assets/de0e490a-e738-405e-bb3a-64b63edd7278
 
 ```bash
 git clone https://github.com/MisonL/WeKnora-Plus.git
-cd WeKnora
+cd WeKnora-Plus
 cp .env.example .env    # 必要に応じて .env を編集（詳細はファイル内のコメント参照）
 docker compose pull     # 最新イメージを取得
 docker compose up -d    # コアサービスを起動

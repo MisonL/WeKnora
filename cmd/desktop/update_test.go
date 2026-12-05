@@ -22,3 +22,20 @@ func TestIsNewerRelease(t *testing.T) {
 		}
 	}
 }
+
+func TestNormalizeReleaseTagKeepsForkPrefix(t *testing.T) {
+	cases := map[string]string{
+		"weknora-plus-v0.9.1-r34": "weknora-plus-v0.9.1-r34",
+		"v0.9.1":                  "v0.9.1",
+		"0.9.1-r34":               "v0.9.1-r34",
+	}
+	for input, want := range cases {
+		if got := normalizeReleaseTag(input); got != want {
+			t.Errorf("normalizeReleaseTag(%q) = %q, want %q", input, got, want)
+		}
+	}
+	full := normalizeReleaseTag("weknora-plus-v0.9.1-r34")
+	if !isNewerRelease(full, "0.9.1") {
+		t.Errorf("API-style fork tag %q should be newer than 0.9.1", full)
+	}
+}

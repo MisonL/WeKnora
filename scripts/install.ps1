@@ -25,9 +25,10 @@ $ApiUrl = if ($Version) {
     "https://api.github.com/repos/$Repo/releases/latest"
 }
 $Headers = @{ "User-Agent" = "WeKnora-Plus-Installer" }
+if ($env:GITHUB_TOKEN) { $Headers["Authorization"] = "Bearer $($env:GITHUB_TOKEN)" }
 $Release = Invoke-RestMethod -Uri $ApiUrl -Headers $Headers -UseBasicParsing
 $Tag = $Release.tag_name
-if ($Tag -notmatch '^weknora-plus-v[0-9]+\.[0-9]+\.[0-9]+-r[0-9]+$') {
+if ($Tag -notmatch '^weknora-plus-v[0-9]+\.[0-9]+\.[0-9]+-r[0-9]+(-rc\.[0-9]+)?$') {
     throw "install: unexpected release tag: $Tag"
 }
 
@@ -47,7 +48,7 @@ try {
     Invoke-WebRequest -Uri $ShaAsset.browser_download_url -OutFile $ShaPath -UseBasicParsing
 
     $Expected = (Get-Content -Raw $ShaPath).Split("`n") |
-        Where-Object { $_ -match "\s$([regex]::Escape("$Name.zip"))\s*$" } |
+        Where-Object { $_ -match "^\s*[0-9a-fA-F]{64}\s+\*?(?:\S*/)?$([regex]::Escape("$Name.zip"))\s*$" } |
         ForEach-Object { ($_ -split "\s+")[0] } |
         Select-Object -First 1
     if (-not $Expected) { throw "install: checksum file has no entry for $Name.zip" }

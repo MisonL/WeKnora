@@ -25,9 +25,13 @@ cd "$(dirname "${BASH_SOURCE[0]}")/.." || exit 1
 
 if [ -f "VERSION" ]; then
     UPSTREAM_VERSION=$(tr -d '\n\r' < VERSION)
+    [[ "${UPSTREAM_VERSION}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || {
+        echo "VERSION must be X.Y.Z" >&2; exit 1; }
 fi
 if [ -f "UPSTREAM_COMMIT" ]; then
     UPSTREAM_COMMIT=$(tr -d '\n\r' < UPSTREAM_COMMIT)
+    [[ "${UPSTREAM_COMMIT}" =~ ^[0-9a-f]{40}$ ]] || {
+        echo "UPSTREAM_COMMIT must be a full 40-character SHA" >&2; exit 1; }
 fi
 if [ -f "RELEASE_TAG" ]; then
     RELEASE_TAG=$(tr -d '\n\r' < RELEASE_TAG)
@@ -79,6 +83,8 @@ elif command -v git >/dev/null 2>&1; then
     COMMIT_ID=$(git rev-parse HEAD 2>/dev/null || echo "unknown")
 fi
 if [ "${COMMIT_ID}" != "unknown" ]; then
+    [[ "${COMMIT_ID}" =~ ^[0-9a-fA-F]{7,64}$ ]] || {
+        echo "COMMIT_ID must be a hex SHA" >&2; exit 1; }
     COMMIT_SHORT="${COMMIT_ID:0:7}"
 fi
 

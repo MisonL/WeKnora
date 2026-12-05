@@ -68,6 +68,10 @@ export_build_args() {
         export VITE_FRONTEND_COMMIT="${COMMIT_ID:-unknown}"
     fi
     export VERSION_ARG="${VERSION_ARG:-${VERSION:-unknown}}"
+    export RELEASE_TAG_ARG="${RELEASE_TAG_ARG:-${RELEASE_TAG:-unknown}}"
+    export RELEASE_VERSION_ARG="${RELEASE_VERSION_ARG:-${VERSION:-unknown}}"
+    export UPSTREAM_VERSION_ARG="${UPSTREAM_VERSION_ARG:-${UPSTREAM_VERSION:-unknown}}"
+    export UPSTREAM_COMMIT_ARG="${UPSTREAM_COMMIT_ARG:-${UPSTREAM_COMMIT:-unknown}}"
     export COMMIT_ID_ARG="${COMMIT_ID_ARG:-${COMMIT_ID:-unknown}}"
     export BUILD_TIME_ARG="${BUILD_TIME_ARG:-${BUILD_TIME:-unknown}}"
     export DOCREADER_VERSION="${DOCREADER_VERSION:-${VERSION:-unknown}}"
